@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hash } from 'bcryptjs';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
 import { apiTokens, profiles, users } from '@/db/schema';
@@ -27,6 +27,32 @@ export async function createApiToken(userId: string, options: z.input<typeof api
   const created = newApiToken(userId, apiTokenOptions.parse(options));
   await getDb().insert(apiTokens).values(created.row);
   return { token: created.token, tokenId: created.tokenId };
+}
+
+export async function listApiTokens(userId: string) {
+  return getDb().select({
+    id: apiTokens.id,
+    label: apiTokens.label,
+    spendLimit: apiTokens.spendLimit,
+    expiresAt: apiTokens.expiresAt,
+    revokedAt: apiTokens.revokedAt,
+    createdAt: apiTokens.createdAt,
+  }).from(apiTokens)
+    .where(eq(apiTokens.userId, userId))
+    .orderBy(sql`${apiTokens.createdAt} desc nulls last`, desc(apiTokens.id));
+}
+
+export class ApiTokenNotFoundError extends Error {
+  constructor() {
+    super('Token not found');
+  }
+}
+
+export async function revokeApiToken(userId: string, tokenId: string): Promise<void> {
+  const [revoked] = await getDb().update(apiTokens).set({ revokedAt: new Date() })
+    .where(and(eq(apiTokens.id, tokenId), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+    .returning({ id: apiTokens.id });
+  if (!revoked) throw new ApiTokenNotFoundError();
 }
 
 export async function authenticateBearerToken(request: Request): Promise<{
