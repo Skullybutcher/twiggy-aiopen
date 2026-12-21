@@ -11,7 +11,8 @@
     "test": "vitest run",
     "inspect:data": "node --experimental-strip-types scripts/inspect-dataset.ts",
     "db:push": "drizzle-kit push",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "db:seed": "node --experimental-strip-types src/db/seed.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
