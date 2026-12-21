@@ -117,6 +117,8 @@ export const confirmations = pgTable('confirmations', {
   cartId: uuid('cart_id').notNull().references(() => carts.id),
   cartVersion: integer('cart_version').notNull(),
   snapshotHash: text('snapshot_hash').notNull(),
+  address: text('address'),
+  maxEtaMinutes: integer('max_eta_minutes'),
   total: integer('total').notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   usedAt: timestamp('used_at', { withTimezone: true }),

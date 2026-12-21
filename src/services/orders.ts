@@ -1,13 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
-import { orderEvents, orderItems, orders } from '@/db/schema';
+import { cartItems, carts, confirmations, dishes, profiles, restaurants, orderEvents, orderItems, orders } from '@/db/schema';
 import { canCancelOrder, deriveOrderProgress, ORDER_PROGRESSION } from '@/domain/lifecycle';
 import type { OrderStatus } from '@/domain/lifecycle';
-import { sanitizeCatalogText } from '@/domain/guardrails';
+import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText } from '@/domain/guardrails';
 import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
 import { authenticateBearerToken } from '@/services/tokens';
+
+import type { GuardrailReasonCode } from '@/domain/guardrails';
+import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
+import { isRestaurantOpen } from '@/domain/hours';
+import { cityCentres, cityInput, dietInput, ProfileNotFoundError } from '@/services/profile';
 
 const statusInput = z.enum([...ORDER_PROGRESSION, 'CANCELLED']);
 const orderIdInput = z.uuid();
@@ -124,6 +129,9 @@ export async function getOrderRequestUser(request: Request, mutation = false): P
 }
 
 export function orderErrorResponse(error: unknown): Response {
+  if (error instanceof ConfirmationError || error instanceof PreviewError) return Response.json({ error: { reasonCode: error.reasonCode, message: error.message } }, { status: error.httpStatus });
+  if (error instanceof GuardrailError) return Response.json({ error: { reasonCode: error.reasonCode, message: error.message, details: error.details } }, { status: 422 });
+  if (error instanceof ProfileNotFoundError) return Response.json({ error: error.message }, { status: 404 });
   if (error instanceof NotFoundError) return Response.json({ error: error.message }, { status: 404 });
   if (error instanceof OrderNotCancellableError) {
     return Response.json({ error: { reasonCode: error.reasonCode, message: error.message, status: error.status } }, { status: 409 });
@@ -131,4 +139,195 @@ export function orderErrorResponse(error: unknown): Response {
   if (error instanceof OrderConcurrencyError) return Response.json({ error: error.message }, { status: 409 });
   const response = authErrorResponse(error);
   return response.status === 500 ? Response.json({ error: 'Order unavailable' }, { status: 500 }) : response;
+}
+
+export interface OrderSnapshot {
+  userId: string; restaurantId: string; cartVersion: number; address: string;
+  budgetCap: number; total: number;
+  items: ReadonlyArray<{ dishId: string; quantity: number; unitPrice: number }>;
+}
+export function hashOrderSnapshot(snapshot: OrderSnapshot): string {
+  const canonical = {
+    userId: snapshot.userId, restaurantId: snapshot.restaurantId, cartVersion: snapshot.cartVersion,
+    address: snapshot.address, budgetCap: snapshot.budgetCap, total: snapshot.total,
+    items: snapshot.items.map(({ dishId, quantity, unitPrice }) => ({ dishId, quantity, unitPrice }))
+      .sort((a, b) => a.dishId < b.dishId ? -1 : a.dishId > b.dishId ? 1 : 0),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+export class ConfirmationError extends Error {
+  readonly httpStatus: number;
+  constructor(readonly reasonCode: 'CONFIRMATION_INVALID' | 'CONFIRMATION_EXPIRED' | 'CONFIRMATION_STALE') {
+    super(reasonCode === 'CONFIRMATION_INVALID' ? 'Invalid confirmation' : reasonCode === 'CONFIRMATION_EXPIRED' ? 'Confirmation expired. Preview the cart again.' : 'Cart or preview changed. Preview the cart again.');
+    this.httpStatus = reasonCode === 'CONFIRMATION_INVALID' ? 400 : 409;
+  }
+}
+class PreviewError extends Error {
+  readonly httpStatus = 400;
+  constructor(readonly reasonCode: string, message: string) { super(message); }
+}
+export class GuardrailError extends Error {
+  constructor(readonly reasonCode: GuardrailReasonCode | 'SPEND_LIMIT_EXCEEDED', message: string, readonly details?: Record<string, unknown>) { super(message); }
+}
+export const previewInput = z.strictObject({ address: z.string().trim().max(200).optional(), maxEtaMinutes: z.number().int().positive().max(2147483647).optional() });
+export const restPlacementInput = z.strictObject({ confirmationId: z.unknown().optional(), highValueAck: z.boolean().optional() });
+const placementInput = restPlacementInput.extend({ tokenSpendLimit: z.number().int().min(0).max(2147483647).nullable().optional() });
+
+async function checkoutState(userId: string) {
+  const rows = await getDb().select({ profile: profiles, cart: carts, restaurant: restaurants, item: cartItems, dish: dishes })
+    .from(profiles).leftJoin(carts, eq(carts.userId, profiles.userId))
+    .leftJoin(restaurants, eq(restaurants.id, carts.restaurantId))
+    .leftJoin(cartItems, eq(cartItems.cartId, carts.id)).leftJoin(dishes, eq(dishes.id, cartItems.dishId))
+    .where(eq(profiles.userId, userId)).orderBy(asc(dishes.id));
+  if (!rows.length) throw new ProfileNotFoundError();
+  const first = rows[0];
+  if (!first.cart || !first.restaurant || !rows.some((row) => row.item && row.dish)) throw new PreviewError('EMPTY_CART', 'The cart is empty.');
+  const entries = rows.flatMap((row) => row.item && row.dish ? [{ item: row.item, dish: row.dish }] : []);
+  return { profile: first.profile, cart: first.cart, restaurant: first.restaurant, entries };
+}
+type CheckoutState = Awaited<ReturnType<typeof checkoutState>>;
+function checkoutValues(state: CheckoutState, userId: string, address: string) {
+  const items = state.entries.map(({ item, dish }) => ({ dishId: dish.id, name: sanitizeCatalogText(dish.name), quantity: item.quantity, unitPrice: dish.price, subtotal: dish.price * item.quantity, prepMinutes: dish.prepMinutes }));
+  const total = items.reduce((sum, item) => sum + item.subtotal, 0);
+  const budgetCap = state.cart.budgetCap ?? state.profile.defaultBudget;
+  return { items, total, budgetCap, hash: hashOrderSnapshot({ userId, restaurantId: state.restaurant.id, cartVersion: state.cart.version, address, budgetCap, total, items }) };
+}
+function deliveryPoint(state: CheckoutState) {
+  if (state.profile.lat !== null && state.profile.lng !== null) return { lat: state.profile.lat, lng: state.profile.lng };
+  const city = cityInput.safeParse(state.profile.city);
+  if (!city.success) throw new PreviewError('DELIVERY_LOCATION_REQUIRED', 'Set a delivery city or coordinates in your profile.');
+  return cityCentres[city.data];
+}
+function checkCheckout(state: CheckoutState, values: ReturnType<typeof checkoutValues>, now: Date, maxEtaMinutes?: number | null, enforce = false, ack = false) {
+  const etaMinutes = calculateEtaMinutes({ prepMinutes: cartPrepMinutes(values.items.map((item) => item.prepMinutes)), from: { lat: state.restaurant.lat, lng: state.restaurant.lng }, to: deliveryPoint(state) }).etaMinutes;
+  let requiresHighValueAck = false;
+  for (const { item, dish } of state.entries) {
+    const veg = z.enum(['veg', 'egg', 'nonveg']).safeParse(dish.vegType);
+    const result = checkDishGuardrails({
+      user: { diet: dietInput.parse(state.profile.diet), allergens: state.profile.allergens, defaultBudget: state.profile.defaultBudget },
+      constraints: { budgetCap: values.budgetCap, maxEtaMinutes, highValueAcknowledged: ack },
+      cart: { restaurantId: state.cart.restaurantId, currentTotal: values.total, currentItemSubtotal: dish.price * item.quantity },
+      dish: { id: dish.id, restaurantId: dish.restaurantId, price: dish.price, vegType: veg.success ? veg.data : null, jainFriendly: dish.jainFriendly, allergens: dish.allergens },
+      quantity: item.quantity, restaurantOpen: isRestaurantOpen(state.restaurant.isOpen, state.restaurant.openHours, now), etaMinutes, enforceHighValueAck: enforce,
+    });
+    if (!result.allowed) throw new GuardrailError(result.reasonCode, result.message, result.details);
+    requiresHighValueAck ||= result.requiresHighValueAck;
+  }
+  return { etaMinutes, requiresHighValueAck };
+}
+
+export async function previewOrder(userId: string, input: unknown = {}, now = new Date()) {
+  const parsed = previewInput.parse(input);
+  const state = await checkoutState(userId);
+  const city = cityInput.safeParse(state.profile.city);
+  const address = parsed.address || state.profile.address?.trim() || (city.success ? `${city.data} City Centre` : '');
+  if (!address) throw new PreviewError('DELIVERY_ADDRESS_REQUIRED', 'Set a delivery address or city.');
+  const values = checkoutValues(state, userId, address);
+  const checked = checkCheckout(state, values, now, parsed.maxEtaMinutes);
+  const confirmationId = randomUUID(); const expiresAt = new Date(now.getTime() + 600000);
+  await getDb().insert(confirmations).values({ id: confirmationId, userId, cartId: state.cart.id, cartVersion: state.cart.version, snapshotHash: values.hash, total: values.total, expiresAt, address, maxEtaMinutes: parsed.maxEtaMinutes ?? null });
+  return {
+    confirmationId, expiresAt,
+    restaurant: { id: state.restaurant.id, name: sanitizeCatalogText(state.restaurant.name), cuisine: sanitizeCatalogText(state.restaurant.cuisine) },
+    items: values.items, total: values.total, etaMinutes: checked.etaMinutes, address,
+    safetyReceipt: { dietChecked: state.profile.diet, allergensChecked: normalizeAllergens(state.profile.allergens), budgetCap: values.budgetCap, total: values.total, restaurantOpen: true,
+      disclaimer: 'Allergen checks rely on restaurant-provided dataset data. Confirm severe allergies with the restaurant.' },
+    requiresHighValueAck: checked.requiresHighValueAck,
+  };
+}
+
+async function ownedConfirmation(userId: string, id: string) {
+  const [confirmation] = await getDb().select().from(confirmations).where(and(eq(confirmations.id, id), eq(confirmations.userId, userId))).limit(1);
+  if (!confirmation) throw new ConfirmationError('CONFIRMATION_INVALID');
+  return confirmation;
+}
+async function existingPlacement(userId: string, orderId: string, now: Date) {
+  const order = await getOrder(userId, orderId, now);
+  return { orderId: order.id, status: order.status, total: order.total, promisedEta: order.promisedEta, address: order.address, placedAt: order.placedAt, idempotent: true };
+}
+
+export async function placeOrder(userId: string, input: unknown, now = new Date()) {
+  const parsed = placementInput.parse(input ?? {});
+  const id = z.uuid().safeParse(parsed.confirmationId);
+  if (!id.success) throw new ConfirmationError('CONFIRMATION_INVALID');
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const confirmation = await ownedConfirmation(userId, id.data);
+    if (confirmation.usedAt && confirmation.orderId) return existingPlacement(userId, confirmation.orderId, now);
+    if (confirmation.expiresAt.getTime() <= now.getTime()) throw new ConfirmationError('CONFIRMATION_EXPIRED');
+    if (confirmation.usedAt || !confirmation.address) throw new ConfirmationError('CONFIRMATION_STALE');
+    let state: CheckoutState;
+    try { state = await checkoutState(userId); } catch (error) {
+      // A concurrent winner may already have cleared this cart.
+      const latest = await ownedConfirmation(userId, id.data);
+      if (latest.usedAt && latest.orderId) return existingPlacement(userId, latest.orderId, now);
+      if (error instanceof PreviewError && error.reasonCode === 'EMPTY_CART') throw new ConfirmationError('CONFIRMATION_STALE');
+      throw error;
+    }
+    const values = checkoutValues(state, userId, confirmation.address);
+    if (state.cart.id !== confirmation.cartId || state.cart.version !== confirmation.cartVersion || values.hash !== confirmation.snapshotHash || values.total !== confirmation.total) {
+      const latest = await ownedConfirmation(userId, id.data);
+      if (latest.usedAt && latest.orderId) return existingPlacement(userId, latest.orderId, now);
+      throw new ConfirmationError('CONFIRMATION_STALE');
+    }
+    if (parsed.tokenSpendLimit != null && values.total > parsed.tokenSpendLimit) throw new GuardrailError('SPEND_LIMIT_EXCEEDED', 'Order exceeds this token’s spend limit.', { total: values.total, limit: parsed.tokenSpendLimit });
+    const checked = checkCheckout(state, values, now, confirmation.maxEtaMinutes, true, parsed.highValueAck === true);
+    const orderId = randomUUID();
+    const profileSnapshot = { diet: state.profile.diet, allergens: state.profile.allergens, default_budget: state.profile.defaultBudget, lat: state.profile.lat, lng: state.profile.lng, city: state.profile.city };
+    const restaurantSnapshot = { id: state.restaurant.id, is_open: state.restaurant.isOpen, open_hours: state.restaurant.openHours, lat: state.restaurant.lat, lng: state.restaurant.lng };
+    const itemSnapshot = state.entries.map(({ item, dish }) => ({ dish_id: dish.id, quantity: item.quantity, unit_price: dish.price, name: dish.name, restaurant_id: dish.restaurantId, veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens, prep_minutes: dish.prepMinutes }));
+    // Lock and compare the exact facts checked above, then claim, insert and clear
+    // in ONE statement. No JS transaction callback is needed for Neon HTTP.
+    const result = await getDb().execute(sql`
+      WITH candidate AS MATERIALIZED (
+        SELECT * FROM ${confirmations} WHERE id=${id.data} AND user_id=${userId} AND used_at IS NULL FOR UPDATE
+      ), cart_lock AS MATERIALIZED (
+        SELECT c.* FROM ${carts} c JOIN candidate f ON c.id=f.cart_id WHERE c.user_id=${userId} FOR UPDATE OF c
+      ), profile_lock AS MATERIALIZED (
+        SELECT p.* FROM ${profiles} p CROSS JOIN cart_lock WHERE p.user_id=${userId} FOR SHARE OF p
+      ), restaurant_lock AS MATERIALIZED (
+        SELECT r.* FROM ${restaurants} r JOIN cart_lock c ON r.id=c.restaurant_id CROSS JOIN profile_lock FOR SHARE OF r
+      ), dish_lock AS MATERIALIZED (
+        SELECT d.id AS dish_id, ci.quantity, d.price AS unit_price, d.name, d.restaurant_id, d.veg_type, d.jain_friendly, d.allergens, d.prep_minutes
+        FROM ${cartItems} ci JOIN cart_lock c ON ci.cart_id=c.id JOIN ${dishes} d ON d.id=ci.dish_id CROSS JOIN restaurant_lock ORDER BY d.id FOR SHARE OF ci,d
+      ), valid AS (
+        SELECT f.id FROM candidate f JOIN cart_lock c ON c.id=f.cart_id CROSS JOIN profile_lock p CROSS JOIN restaurant_lock r
+        WHERE f.expires_at>${now.toISOString()}::timestamptz AND f.snapshot_hash=${values.hash} AND f.total=${values.total}
+          AND f.address=${confirmation.address} AND f.max_eta_minutes IS NOT DISTINCT FROM ${confirmation.maxEtaMinutes}::integer
+          AND c.version=${state.cart.version} AND f.cart_version=c.version AND c.restaurant_id=${state.restaurant.id}
+          AND c.budget_cap IS NOT DISTINCT FROM ${state.cart.budgetCap}::integer
+          AND jsonb_build_object('diet',p.diet,'allergens',p.allergens,'default_budget',p.default_budget,'lat',p.lat,'lng',p.lng,'city',p.city)=${JSON.stringify(profileSnapshot)}::jsonb
+          AND jsonb_build_object('id',r.id,'is_open',r.is_open,'open_hours',r.open_hours,'lat',r.lat,'lng',r.lng)=${JSON.stringify(restaurantSnapshot)}::jsonb
+          AND (SELECT jsonb_agg(to_jsonb(dish_lock) ORDER BY dish_id) FROM dish_lock)=${JSON.stringify(itemSnapshot)}::jsonb
+      ), claimed AS (
+        UPDATE ${confirmations} SET used_at=${now.toISOString()}::timestamptz, order_id=${orderId}::uuid
+        WHERE id IN (SELECT id FROM valid) AND used_at IS NULL RETURNING id,cart_id
+      ), placed AS (
+        INSERT INTO ${orders} (id,user_id,restaurant_id,status,total,address,promised_eta,placed_at)
+        SELECT ${orderId}::uuid,${userId}::uuid,${state.restaurant.id},'PLACED',${values.total},${confirmation.address},${checked.etaMinutes},${now.toISOString()}::timestamptz FROM claimed RETURNING id
+      ), copied AS (
+        INSERT INTO ${orderItems} (id,order_id,dish_id,name,unit_price,quantity)
+        SELECT incoming.id,placed.id,incoming.dish_id,incoming.name,incoming.unit_price,incoming.quantity FROM placed CROSS JOIN
+        (VALUES ${sql.join(values.items.map((item) => sql`(${randomUUID()}::uuid,${item.dishId}::text,${item.name}::text,${item.unitPrice}::integer,${item.quantity}::integer)`), sql`,`)}) incoming(id,dish_id,name,unit_price,quantity) RETURNING id
+      ), initial_event AS (
+        INSERT INTO ${orderEvents} (id,order_id,status,at) SELECT ${randomUUID()}::uuid,id,'PLACED',${now.toISOString()}::timestamptz FROM placed RETURNING id
+      ), emptied AS (
+        DELETE FROM ${cartItems} WHERE cart_id IN (SELECT cart_id FROM claimed) RETURNING id
+      ), reset AS (
+        UPDATE ${carts} SET restaurant_id=NULL,budget_cap=NULL,version=version+1,updated_at=${now.toISOString()}::timestamp
+        WHERE id IN (SELECT cart_id FROM claimed) AND user_id=${userId} RETURNING id
+      ) SELECT id FROM placed`);
+    if (result.rows.length) return { orderId, status: 'PLACED' as OrderStatus, total: values.total, promisedEta: checked.etaMinutes, address: confirmation.address, placedAt: now, idempotent: false };
+  }
+  const latest = await ownedConfirmation(userId, id.data);
+  if (latest.usedAt && latest.orderId) return existingPlacement(userId, latest.orderId, now);
+  throw new ConfirmationError('CONFIRMATION_STALE');
+}
+
+export async function getPlacementRequestContext(request: Request) {
+  const bearer = await authenticateBearerToken(request);
+  if (bearer) return { userId: bearer.userId, tokenSpendLimit: bearer.spendLimit };
+  const session = await getSessionUser(request);
+  if (!session) return null;
+  assertSameOrigin(request);
+  return { userId: session.userId, tokenSpendLimit: null };
 }
