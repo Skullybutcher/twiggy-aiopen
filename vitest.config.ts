@@ -9,6 +9,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Integration suites share Neon; serialize files while preserving in-test races.
+    fileParallelism: false,
     include: ['tests/**/*.test.ts'],
   },
 });
