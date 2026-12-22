@@ -54,12 +54,15 @@ export function parseFallbackIntent(message: string): Proposal | null {
   if (/^(?:preview|checkout)\b/i.test(text)) return { tool: 'preview_order', args: {} };
   if (!text || classifyApprovalIntent(text) !== 'other' ||
       /^(?:no|without|allergic|maybe|hi|hello|thanks|how|why|can|could|would|yes|add|set|remove|track|status|cancel|menu)\b/i.test(text)) return null;
+  const vegetarian = /\bvegetarian\b/i.test(text) && !/\bnon[-\s]?vegetarian\b/i.test(text);
   const query = text.replace(/^(?:search(?: for)?|find|browse|order|show(?: me)?|i want|i'd like)\s*/i, '')
     .replace(etaPattern, '').replace(budgetPattern, '')
     .split(/[,;]|\b(?:no|without|allergic to)\b/i, 1)[0]
-    .replace(/^(?:some|something)\s*/i, '').replace(/[.!?]+$/, '').trim().slice(0, 120);
+    .replace(/\bthat arrives\s*$/i, '').replace(/^vegetarian(?:\s+dishes)?\s*$/i, '')
+    .replace(/^(?:some|something)\b\s*/i, '').replace(/[.!?]+$/, '').trim().slice(0, 120);
   return { tool: 'search_restaurants', args: {
     ...(query ? { query } : {}), ...(budget === undefined ? {} : { max_price: budget }),
+    ...(vegetarian ? { veg_only: true } : {}),
   } };
 }
 
@@ -213,11 +216,38 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
     return result;
   }
 
+  // Find a real blocked dish for the demo instead of inventing a catalogue ID.
+  if (/^add a peanut dish to my cart[.!]?$/i.test(message.trim()) && constraints.excludedAllergens.includes('peanut')) {
+    const current = await run('view_cart');
+    if (!current.ok) return { provider: 'fallback', text: current.message };
+    const restaurant = z.object({ restaurant: z.object({ id: z.string() }).nullable() }).parse(current.output).restaurant;
+    let candidates = restaurant ? [restaurant.id] : [];
+    if (!restaurant) {
+      const search = await run('search_restaurants', { limit: 10 });
+      if (!search.ok) return { provider: 'fallback', text: search.message };
+      candidates = searchOutput.parse(search.output).restaurants.filter((entry) => entry.open).slice(0, 3).map((entry) => entry.id);
+    }
+    for (const restaurant_id of candidates) {
+      const menu = await run('get_menu', { restaurant_id });
+      if (!menu.ok) continue;
+      const { blocked_dishes } = z.object({
+        blocked_dishes: z.array(z.object({ id: z.string(), reasonCode: z.string() })),
+      }).parse(menu.output);
+      const blocked = blocked_dishes.find((dish) => dish.reasonCode === 'ALLERGEN_CONFLICT');
+      if (blocked) {
+        const result = await invoke({ tool: 'add_to_cart', args: { dish_id: blocked.id, quantity: 1 } });
+        return { provider: 'fallback', text: summarize('add_to_cart', result) };
+      }
+    }
+    return { provider: 'fallback', text: 'I couldn’t find an open menu with a blocked dish to try. Your no-peanut restriction is still active.' };
+  }
+
   const fallback = async () => {
     const proposal = parseFallbackIntent(message);
     return {
       provider: 'fallback' as const,
       text: proposal ? summarize(proposal.tool, await invoke(proposal)) :
+        /^add a peanut dish to my cart[.!]?$/i.test(message.trim()) ? 'Try the no-peanuts prompt first to see the allergen guardrail in action.' :
         'Tell me what to search for, or use a dish ID to add an item. You can also ask to view the cart or preview the order.',
     };
   };

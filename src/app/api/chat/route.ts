@@ -336,7 +336,11 @@ export async function GET(request: Request): Promise<Response> {
       if (!cart.ok) return jsonError(cart.message, 503);
       const messages = session.messages.map(({ traceJson, ...message }) => {
         const turn = storedTurn.safeParse(traceJson);
-        return { ...message, traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null };
+        return {
+          ...message,
+          traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null,
+          ...(turn.success ? { provider: turn.data.provider, preview: turn.data.preview } : {}),
+        };
       });
       return Response.json({ session: sessionPayload(session), messages, cart: cart.output }, { headers: noStore });
     } finally {
