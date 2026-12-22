@@ -11,7 +11,7 @@ import { authenticateBearerToken } from '@/services/tokens';
 
 import type { GuardrailReasonCode } from '@/domain/guardrails';
 import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
-import { isRestaurantOpen } from '@/domain/hours';
+import { getHoursWarning, isRestaurantOpen } from '@/domain/hours';
 import { cityCentres, cityInput, dietInput, ProfileNotFoundError } from '@/services/profile';
 
 const statusInput = z.enum([...ORDER_PROGRESSION, 'CANCELLED']);
@@ -212,10 +212,10 @@ function deliveryPoint(state: CheckoutState) {
   if (!city.success) throw new PreviewError('DELIVERY_LOCATION_REQUIRED', 'Set a delivery city or coordinates in your profile.');
   return cityCentres[city.data];
 }
-function checkCheckout(state: CheckoutState, values: ReturnType<typeof checkoutValues>, now: Date, requestedEta?: number | null, enforce = false, ack = false) {
+function checkCheckout(state: CheckoutState, values: ReturnType<typeof checkoutValues>, requestedEta?: number | null, enforce = false, ack = false) {
   const etaMinutes = calculateEtaMinutes({ prepMinutes: cartPrepMinutes(values.items.map((item) => item.prepMinutes)), from: { lat: state.restaurant.lat, lng: state.restaurant.lng }, to: deliveryPoint(state) }).etaMinutes;
   const maxEtaMinutes = tightenEtaLimit(state.cart.maxEtaMinutes, requestedEta);
-  const restaurantOpen = isRestaurantOpen(state.restaurant.isOpen, state.restaurant.openHours, now);
+  const restaurantOpen = isRestaurantOpen(state.restaurant.isOpen);
   let requiresHighValueAck = false;
   for (const { item, dish } of state.entries) {
     const veg = z.enum(['veg', 'egg', 'nonveg']).safeParse(dish.vegType);
@@ -240,16 +240,17 @@ export async function previewOrder(userId: string, input: unknown = {}, now = ne
   const address = parsed.address || state.profile.address?.trim() || (city.success ? `${city.data} City Centre` : '');
   if (!address) throw new PreviewError('DELIVERY_ADDRESS_REQUIRED', 'Set a delivery address or city.');
   const values = checkoutValues(state, userId, address);
-  const checked = checkCheckout(state, values, now, parsed.maxEtaMinutes);
+  const checked = checkCheckout(state, values, parsed.maxEtaMinutes);
   const confirmationId = randomUUID(); const expiresAt = new Date(now.getTime() + 600000);
   await getDb().insert(confirmations).values({ id: confirmationId, userId, cartId: state.cart.id, cartVersion: state.cart.version, snapshotHash: values.hash, total: values.total, expiresAt, address, maxEtaMinutes: checked.maxEtaMinutes });
   const budgetWarning = budgetCapWarning(state.cart.budgetCap, state.profile.defaultBudget);
+  const hoursWarning = getHoursWarning(state.restaurant.isOpen, state.restaurant.openHours, now);
   return {
     confirmationId, expiresAt,
     restaurant: { id: state.restaurant.id, name: sanitizeCatalogText(state.restaurant.name), cuisine: sanitizeCatalogText(state.restaurant.cuisine) },
     items: values.items, total: values.total, etaMinutes: checked.etaMinutes, address,
     safetyReceipt: { dietChecked: state.profile.diet, allergensChecked: normalizeAllergens([...state.profile.allergens, ...state.cart.excludedAllergens]), budgetCap: values.budgetCap, total: values.total, restaurantOpen: true,
-      warnings: budgetWarning ? [budgetWarning] : [],
+      warnings: [budgetWarning, hoursWarning].filter((warning) => warning !== null),
       disclaimer: 'Allergen checks rely on restaurant-provided dataset data. Confirm severe allergies with the restaurant.' },
     requiresHighValueAck: checked.requiresHighValueAck,
   };
@@ -289,9 +290,9 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
       throw new ConfirmationError('CONFIRMATION_STALE');
     }
     if (parsed.tokenSpendLimit != null && values.total > parsed.tokenSpendLimit) throw new GuardrailError('SPEND_LIMIT_EXCEEDED', 'Order exceeds this token’s spend limit.', { total: values.total, limit: parsed.tokenSpendLimit });
-    const checked = checkCheckout(state, values, now, confirmation.maxEtaMinutes, true, parsed.highValueAck === true);
+    const checked = checkCheckout(state, values, confirmation.maxEtaMinutes, true, parsed.highValueAck === true);
     const orderId = randomUUID();
-    const restaurantSnapshot = { id: state.restaurant.id, is_open: state.restaurant.isOpen, open_hours: state.restaurant.openHours, lat: state.restaurant.lat, lng: state.restaurant.lng, city: state.restaurant.city };
+    const restaurantSnapshot = { id: state.restaurant.id, is_open: state.restaurant.isOpen, lat: state.restaurant.lat, lng: state.restaurant.lng, city: state.restaurant.city };
     const itemSnapshot = state.entries.map(({ item, dish }) => ({ dish_id: dish.id, quantity: item.quantity, unit_price: dish.price, name: dish.name, restaurant_id: dish.restaurantId, veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens, prep_minutes: dish.prepMinutes }));
     // Lock and compare the exact facts checked above, then claim, insert and clear
     // in ONE statement. No JS transaction callback is needed for Neon HTTP.
@@ -316,7 +317,7 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
           AND to_jsonb(c.excluded_allergens)=${JSON.stringify(state.cart.excludedAllergens)}::jsonb
           AND c.max_eta_minutes IS NOT DISTINCT FROM ${state.cart.maxEtaMinutes}::integer
           AND jsonb_build_object('diet',p.diet,'allergens',p.allergens,'defaultBudget',p.default_budget,'lat',p.lat,'lng',p.lng,'city',p.city,'address',p.address)=${JSON.stringify(values.profile)}::jsonb
-          AND jsonb_build_object('id',r.id,'is_open',r.is_open,'open_hours',r.open_hours,'lat',r.lat,'lng',r.lng,'city',r.city)=${JSON.stringify(restaurantSnapshot)}::jsonb
+          AND jsonb_build_object('id',r.id,'is_open',r.is_open,'lat',r.lat,'lng',r.lng,'city',r.city)=${JSON.stringify(restaurantSnapshot)}::jsonb
           AND (SELECT jsonb_agg(to_jsonb(dish_lock) ORDER BY dish_id) FROM dish_lock)=${JSON.stringify(itemSnapshot)}::jsonb
       ), claimed AS (
         UPDATE ${confirmations} SET used_at=${now.toISOString()}::timestamptz, order_id=${orderId}::uuid

@@ -248,4 +248,18 @@ describe('guarded cart with Neon', () => {
       await getDb().update(profiles).set({ city: restaurant.city }).where(eq(profiles.userId, a.user.id));
     }
   }, 30000);
+
+  it('accepts an open restaurant outside its usual hours and warns in the cart', async () => {
+    await clearCart(a.user.id);
+    const outside = new Date('2026-12-21T20:00:00Z'); // 01:30 IST, after R001's 23:00 end.
+    try {
+      const cart = await setCartItem(a.user.id, { dishId: safe.id, quantity: 1 }, outside);
+      expect(cart).toMatchObject({ restaurant: { open: true, openHours: restaurant.open_hours }, total: safe.price });
+      expect(cart.warnings).toEqual([`Outside usual hours (${restaurant.open_hours} IST)`]);
+      expect(await viewCart(a.user.id, outside)).toEqual(cart);
+      expect((await viewCart(a.user.id, now)).warnings).toEqual([]);
+    } finally {
+      await clearCart(a.user.id);
+    }
+  }, 30000);
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calculateEtaMinutes, cartPrepMinutes, haversineDistanceKm } from '@/domain/eta';
-import { isRestaurantOpen } from '@/domain/hours';
+import { getHoursWarning, isRestaurantOpen } from '@/domain/hours';
 import { canCancelOrder, deriveOrderProgress } from '@/domain/lifecycle';
 import type { OrderStatus } from '@/domain/lifecycle';
 
@@ -63,29 +63,45 @@ describe('distance and ETA', () => {
   });
 });
 
-describe('fail-closed IST opening hours', () => {
+describe('restaurant availability and usual IST hours', () => {
   const ist = (time: string) => new Date(`2026-12-22T${time}:00+05:30`);
   for (const flag of [false, null, undefined]) {
-    it(`is closed for flag=${flag}`, () => expect(isRestaurantOpen(flag, '10:00-23:00', ist('12:00'))).toBe(false));
+    it(`is closed for flag=${flag} without a schedule warning`, () => {
+      expect(isRestaurantOpen(flag, '10:00-23:00', ist('12:00'))).toBe(false);
+      expect(getHoursWarning(flag, '10:00-23:00', ist('12:00'))).toBeNull();
+    });
   }
+  it('accepts orders outside usual hours when the flag is true', () => {
+    expect(isRestaurantOpen(true)).toBe(true);
+    expect(isRestaurantOpen(true, '18:00-02:00', ist('14:00'))).toBe(true);
+    expect(getHoursWarning(true, '18:00-02:00', ist('14:00'))).toBe('Outside usual hours (18:00-02:00 IST)');
+    expect(getHoursWarning(true, '18:00-02:00', ist('21:00'))).toBeNull();
+  });
   for (const hours of [undefined, null, '', ' ', '9:00-23:00', '24:00-02:00', '10:60-23:00', '10:00-23:60', '10:00 -23:00', '10:00-23:00\n', '10:00-23:00 extra', 'always', '10:00-23:00,00:00-02:00']) {
-    it(`rejects malformed hours ${JSON.stringify(hours)}`, () => expect(isRestaurantOpen(true, hours, ist('12:00'))).toBe(false));
+    it(`warns about malformed hours ${JSON.stringify(hours)} without closing the restaurant`, () => {
+      expect(isRestaurantOpen(true, hours, ist('12:00'))).toBe(true);
+      expect(getHoursWarning(true, hours, ist('12:00'))).toBe(`Outside usual hours (${hours} IST)`);
+    });
   }
-  for (const [time, open] of [['09:59', false], ['10:00', true], ['22:59', true], ['23:00', false]] as const) {
-    it(`same-day window at ${time} IST`, () => expect(isRestaurantOpen(true, '10:00-23:00', ist(time))).toBe(open));
+  for (const [time, within] of [['09:59', false], ['10:00', true], ['22:59', true], ['23:00', false]] as const) {
+    it(`same-day window at ${time} IST`, () => {
+      expect(getHoursWarning(true, '10:00-23:00', ist(time))).toBe(within ? null : 'Outside usual hours (10:00-23:00 IST)');
+    });
   }
-  for (const [time, open] of [['17:59', false], ['18:00', true], ['23:30', true], ['00:00', true], ['01:59', true], ['02:00', false]] as const) {
-    it(`overnight window at ${time} IST`, () => expect(isRestaurantOpen(true, '18:00-02:00', ist(time))).toBe(open));
+  for (const [time, within] of [['17:59', false], ['18:00', true], ['23:30', true], ['00:00', true], ['01:30', true], ['01:59', true], ['02:00', false]] as const) {
+    it(`overnight window at ${time} IST`, () => {
+      expect(getHoursWarning(true, '18:00-02:00', ist(time))).toBe(within ? null : 'Outside usual hours (18:00-02:00 IST)');
+    });
   }
   it('uses UTC+05:30 across date boundaries, independently of the host timezone', () => {
-    expect(isRestaurantOpen(true, '18:00-02:00', new Date('2026-12-21T20:29:00Z'))).toBe(true);
-    expect(isRestaurantOpen(true, '18:00-02:00', new Date('2026-12-21T20:30:00Z'))).toBe(false);
-    expect(isRestaurantOpen(true, '23:00-23:59', new Date('1969-12-31T18:00:00Z'))).toBe(true);
+    expect(getHoursWarning(true, '18:00-02:00', new Date('2026-12-21T20:29:00Z'))).toBeNull();
+    expect(getHoursWarning(true, '18:00-02:00', new Date('2026-12-21T20:30:00Z'))).toBe('Outside usual hours (18:00-02:00 IST)');
+    expect(getHoursWarning(true, '23:00-23:59', new Date('1969-12-31T18:00:00Z'))).toBeNull();
   });
-  it('closes equal endpoints and invalid dates, without modifying now', () => {
+  it('warns for equal endpoints and invalid dates, without modifying now', () => {
     const now = ist('12:00'); const timestamp = now.getTime();
-    expect(isRestaurantOpen(true, '00:00-00:00', now)).toBe(false);
-    expect(isRestaurantOpen(true, '10:00-23:00', new Date(NaN))).toBe(false);
+    expect(getHoursWarning(true, '00:00-00:00', now)).toBe('Outside usual hours (00:00-00:00 IST)');
+    expect(getHoursWarning(true, '10:00-23:00', new Date(NaN))).toBe('Outside usual hours (10:00-23:00 IST)');
     expect(now.getTime()).toBe(timestamp);
   });
 });

@@ -7,7 +7,7 @@ import { cartItems, carts, dishes, restaurants } from '@/db/schema';
 import { budgetCapWarning, checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, stripUntrustedRestaurantFields, tightenEtaLimit } from '@/domain/guardrails';
 import type { GuardrailResult } from '@/domain/guardrails';
 import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
-import { isRestaurantOpen } from '@/domain/hours';
+import { getHoursWarning, isRestaurantOpen } from '@/domain/hours';
 import { cityCentres, cityInput, dietInput, getProfile } from '@/services/profile';
 
 type Profile = Awaited<ReturnType<typeof getProfile>>;
@@ -65,12 +65,12 @@ function etaFor(profile: Profile, restaurant: Restaurant, prepMinutes: number): 
   return to ? calculateEtaMinutes({ prepMinutes, from: { lat: restaurant.lat, lng: restaurant.lng }, to }).etaMinutes : null;
 }
 function checkCartItems(profile: Profile, restaurant: Restaurant, restaurantId: string | null,
-  lines: CartLine[], limits: CartLimits, now: Date) {
+  lines: CartLine[], limits: CartLimits) {
   const total = lines.reduce((sum, { dish, quantity }) => sum + dish.price * quantity, 0);
   const etaMinutes = lines.length
     ? etaFor(profile, restaurant, cartPrepMinutes(lines.map(({ dish }) => dish.prepMinutes)))
     : null;
-  const restaurantOpen = isRestaurantOpen(restaurant.isOpen, restaurant.openHours, now);
+  const restaurantOpen = isRestaurantOpen(restaurant.isOpen);
   const user = { diet: dietInput.parse(profile.diet), allergens: profile.allergens, defaultBudget: profile.defaultBudget };
   const decisions = lines.map(({ dish, quantity }) => {
     const veg = catalogDiet.safeParse(dish.vegType);
@@ -85,12 +85,12 @@ function checkCartItems(profile: Profile, restaurant: Restaurant, restaurantId: 
   });
   return { decisions, etaMinutes };
 }
-function restaurantOutput(restaurant: Restaurant, now: Date) {
+function restaurantOutput(restaurant: Restaurant) {
   const safe = stripUntrustedRestaurantFields(restaurant);
   return {
     id: safe.id, name: sanitizeCatalogText(safe.name), city: sanitizeCatalogText(safe.city),
     cuisine: sanitizeCatalogText(safe.cuisine), rating: safe.rating,
-    open: isRestaurantOpen(safe.isOpen, safe.openHours, now), openHours: safe.openHours, priceBand: safe.priceBand,
+    open: isRestaurantOpen(safe.isOpen), openHours: safe.openHours, priceBand: safe.priceBand,
   };
 }
 
@@ -107,8 +107,10 @@ export async function viewCart(userId: string, now = new Date()) {
   let requiresHighValueAck = false;
   let etaMinutes: number | null = null;
   if (state.restaurant) {
+    const hoursWarning = getHoursWarning(state.restaurant.isOpen, state.restaurant.openHours, now);
+    if (hoursWarning) warnings.add(hoursWarning);
     const lines = state.entries.map(({ dish, item }) => ({ dish, quantity: item.quantity }));
-    const checked = checkCartItems(profile, state.restaurant, state.restaurant.id, lines, limits, now);
+    const checked = checkCartItems(profile, state.restaurant, state.restaurant.id, lines, limits);
     etaMinutes = checked.etaMinutes;
     for (const { dish, result } of checked.decisions) {
       if (!result.allowed) warnings.add(`${sanitizeCatalogText(dish.name)}: ${result.message}`);
@@ -120,7 +122,7 @@ export async function viewCart(userId: string, now = new Date()) {
   }
   return {
     cartId: state.cart?.id ?? null, version: state.cart?.version ?? 0,
-    restaurant: state.restaurant && items.length ? restaurantOutput(state.restaurant, now) : null,
+    restaurant: state.restaurant && items.length ? restaurantOutput(state.restaurant) : null,
     items, total: items.reduce((sum, item) => sum + item.subtotal, 0), budgetCap: limits.budgetCap,
     excludedAllergens: limits.excludedAllergens, maxEtaMinutes: limits.maxEtaMinutes, etaMinutes,
     warnings: [...warnings], requiresHighValueAck,
@@ -190,7 +192,7 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
       }
     }
     const restaurantId = replacing ? target.restaurant.id : state.cart?.restaurantId ?? null;
-    const { decisions } = checkCartItems(profile, target.restaurant, restaurantId, lines, limits, now);
+    const { decisions } = checkCartItems(profile, target.restaurant, restaurantId, lines, limits);
     const blocked = decisions.find(({ result }) => !result.allowed)?.result;
     if (blocked && !blocked.allowed) throw new GuardrailError(blocked);
     const mutation = updateCartStatement(userId, state, target.restaurant.id, limits);

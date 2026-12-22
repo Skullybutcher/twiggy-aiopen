@@ -173,7 +173,9 @@ describe('confirmation protocol with Neon', () => {
       await Promise.all(attempts().map((attempt) => expect(attempt).rejects.toMatchObject({ reasonCode: 'CITY_MISMATCH' })));
       const [unconsumed] = await db.select().from(confirmations).where(eq(confirmations.id, preview.confirmationId));
       expect(unconsumed.usedAt).toBeNull();
-      await db.update(restaurants).set({ city: source.city }).where(eq(restaurants.id, id));
+      await db.update(restaurants).set({ city: source.city, isOpen: false }).where(eq(restaurants.id, id));
+      await Promise.all(attempts().map((attempt) => expect(attempt).rejects.toMatchObject({ reasonCode: 'RESTAURANT_CLOSED' })));
+      await db.update(restaurants).set({ isOpen: true }).where(eq(restaurants.id, id));
       await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).resolves.toMatchObject({ status: 'PLACED' });
       expect(await viewCart(a.user.id, now)).toMatchObject({
         items: [], excludedAllergens: [], maxEtaMinutes: null, budgetCap: null,
@@ -184,17 +186,21 @@ describe('confirmation protocol with Neon', () => {
       await db.delete(restaurants).where(eq(restaurants.id, id));
     }
   }, 60000);
-  it('rechecks opening hours and creates no confirmation on a guardrail failure', async () => {
+  it('warns outside usual hours, permits placement across the boundary, and still enforces ETA', async () => {
     await prepare();
     const before = await getDb().select().from(confirmations).where(eq(confirmations.userId, a.user.id));
     await expect(previewOrder(a.user.id, { maxEtaMinutes: 1 }, now)).rejects.toMatchObject({ reasonCode: 'ETA_EXCEEDED' });
     expect(await getDb().select().from(confirmations).where(eq(confirmations.userId, a.user.id))).toHaveLength(before.length);
-    const preview = await previewOrder(a.user.id, {}, now);
-    // Just before the restaurant's 23:00 IST close, then place one minute later.
-    const closing = new Date('2026-12-21T17:29:00Z');
-    const latePreview = await previewOrder(a.user.id, {}, closing);
-    await expect(placeOrder(a.user.id, { confirmationId: latePreview.confirmationId }, new Date('2026-12-21T17:30:00Z'))).rejects.toMatchObject({ reasonCode: 'RESTAURANT_CLOSED' });
-    expect(preview.confirmationId).not.toBe(latePreview.confirmationId);
+    const lastMinute = new Date('2026-12-21T17:29:00Z');
+    const outside = new Date('2026-12-21T17:30:00Z');
+    const preview = await previewOrder(a.user.id, {}, lastMinute);
+    expect(preview.safetyReceipt.warnings).toEqual([]);
+    const latePreview = await previewOrder(a.user.id, {}, outside);
+    expect(latePreview.safetyReceipt).toMatchObject({
+      restaurantOpen: true, warnings: ['Outside usual hours (10:00-23:00 IST)'],
+    });
+    await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, outside))
+      .resolves.toMatchObject({ status: 'PLACED' });
   }, 30000);
   it('enforces the authenticated token spend limit and session origin checks', async () => {
     await prepare(); const preview = await previewOrder(a.user.id, {}, now);
