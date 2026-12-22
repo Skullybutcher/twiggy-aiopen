@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
-  boolean, check, doublePrecision, index, integer, pgTable, real, text,
+  boolean, check, doublePrecision, index, integer, jsonb, pgTable, real, text,
   timestamp, unique, uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -161,3 +161,30 @@ export const groupSessions = pgTable('group_sessions', {
   shareTokenHash: text('share_token_hash').notNull().unique(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
+
+export const chatSessions = pgTable('chat_sessions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  excludedAllergens: text('excluded_allergens').array().notNull().default(sql`'{}'::text[]`),
+  maxEtaMinutes: integer('max_eta_minutes'),
+  pendingConfirmationId: uuid('pending_confirmation_id'),
+  pendingTotal: integer('pending_total'),
+  pendingRequiresHighValueAck: boolean('pending_requires_high_value_ack').notNull().default(false),
+  highValuePrompted: boolean('high_value_prompted').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('chat_sessions_user_id_idx').on(table.userId),
+]);
+
+export const chatMessages = pgTable('chat_messages', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  sessionId: uuid('session_id').notNull().references(() => chatSessions.id, { onDelete: 'cascade' }),
+  role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+  content: text('content').notNull(),
+  traceJson: jsonb('trace_json'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('chat_messages_role_check', sql`${table.role} in ('user', 'assistant')`),
+  index('chat_messages_session_created_idx').on(table.sessionId, table.createdAt, table.id),
+]);
