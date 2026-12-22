@@ -1,0 +1,348 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { and, eq, gte, count, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { previewPayload, runGenieTurn, traceTool } from '@/agent/genie';
+import type { TraceEvent } from '@/agent/genie';
+import type { GenieProvider } from '@/agent/llm-router';
+import { createGenieMcpBridge, executeApprovedPlaceOrder } from '@/agent/mcp-bridge';
+import { getDb } from '@/db';
+import { chatMessages, chatSessions } from '@/db/schema';
+import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
+import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
+import {
+  clearPendingConfirmation, evaluateApprovalGate, getOrCreateChatSession, mergeSessionConstraints,
+  NotFoundError, setPendingConfirmation,
+} from '@/services/chat-session';
+import type { ChatSession } from '@/services/chat-session';
+import { getProfile } from '@/services/profile';
+
+export const runtime = 'nodejs';
+export const maxDuration = 60;
+
+const noStore = { 'Cache-Control': 'no-store' };
+const turnInput = z.strictObject({
+  sessionId: z.uuid().optional(),
+  requestId: z.string().trim().min(1).max(120).optional(),
+  message: z.string().trim().min(1).max(2000).optional(),
+  action: z.enum(['confirm', 'confirm_high_value', 'reject']).optional(),
+}).refine(({ message, action }) => Boolean(message || action));
+type TurnInput = z.infer<typeof turnInput>;
+
+const object = z.record(z.string(), z.unknown());
+const storedTurn = z.object({
+  provider: z.enum(['gemini', 'groq', 'fallback']),
+  trace: z.array(z.object({
+    id: z.uuid(), tool: z.string(), status: z.enum(['ok', 'blocked', 'error']),
+    durationMs: z.number().optional(), reasonCode: z.string().optional(),
+  })).max(6),
+  preview: previewPayload.optional(),
+  cart: object.optional(),
+  error: z.string().optional(),
+});
+type StoredTurn = z.infer<typeof storedTurn>;
+type EventName = 'session' | 'trace' | 'preview' | 'cart' | 'delta' | 'done' | 'error';
+type Emit = (event: EventName, body: unknown) => void;
+
+function jsonError(message: string, status: number) {
+  return Response.json({ error: message }, { status, headers: noStore });
+}
+
+function failure(error: unknown) {
+  if (error instanceof NotFoundError) return jsonError('Chat session not found', 404);
+  const response = authErrorResponse(error);
+  if (response.status === 500) return jsonError('Chat unavailable', 500);
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+function sessionPayload(session: ChatSession) {
+  return {
+    sessionId: session.id, excludedAllergens: session.excludedAllergens, maxEtaMinutes: session.maxEtaMinutes,
+    pendingConfirmation: session.pendingConfirmationId ? {
+      confirmationId: session.pendingConfirmationId, total: session.pendingTotal,
+      requiresHighValueAck: session.pendingRequiresHighValueAck, highValuePrompted: session.highValuePrompted,
+    } : null,
+  };
+}
+
+function stream(run: (emit: Emit) => Promise<void>) {
+  const encoder = new TextEncoder();
+  let disconnected = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const emit: Emit = (event, data) => {
+        if (!disconnected) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      void run(emit).catch(() => emit('error', { message: 'Chat could not finish this turn.' })).finally(() => {
+        if (!disconnected) controller.close();
+      });
+    },
+    cancel() { disconnected = true; },
+  });
+  return new Response(body, { headers: { ...noStore, 'Content-Type': 'text/event-stream; charset=utf-8' } });
+}
+
+// These IDs address durable user claims and assistant replies without an extra schema column.
+function turnId(userId: string, requestId: string, purpose: 'request' | 'reply' | 'session') {
+  const hex = createHash('sha256').update(JSON.stringify(['twiggy chat v1', userId, requestId, purpose])).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+const actionLabels = {
+  confirm: 'Confirm',
+  confirm_high_value: 'Confirm high-value order',
+  reject: 'Cancel preview',
+};
+
+async function claimTurn(userId: string, input: TurnInput) {
+  const key = input.requestId ?? randomUUID();
+  const requestId = turnId(userId, key, 'request');
+  const replyId = turnId(userId, key, 'reply');
+  const db = getDb();
+  const [existing] = await db.select({ sessionId: chatMessages.sessionId }).from(chatMessages)
+    .innerJoin(chatSessions, eq(chatMessages.sessionId, chatSessions.id))
+    .where(and(eq(chatMessages.id, requestId), eq(chatSessions.userId, userId), eq(chatMessages.role, 'user')));
+
+  if (existing && input.sessionId && existing.sessionId !== input.sessionId) {
+    return { conflict: true } as const;
+  }
+  let sessionId = input.sessionId ?? existing?.sessionId;
+  if (sessionId === undefined) {
+    sessionId = turnId(userId, key, 'session');
+    await db.insert(chatSessions).values({ id: sessionId, userId }).onConflictDoNothing();
+  }
+  if (existing) {
+    return { session: await getOrCreateChatSession(userId, sessionId), replyId, claimed: false } as const;
+  }
+  const content = input.message ?? (input.action ? actionLabels[input.action] : '');
+  // Serialize claims by locking the parent first. The second statement sees any
+  // committed claim from a competing transaction before it can add another turn.
+  // An interrupted turn stops blocking new IDs after the route's time limit,
+  // while its own immutable request ID can never run again.
+  const [, claim] = await db.batch([
+    db.select({ id: chatSessions.id }).from(chatSessions)
+      .where(and(eq(chatSessions.id, sessionId), eq(chatSessions.userId, userId))).for('update'),
+    db.execute(sql`
+      INSERT INTO ${chatMessages} (id, session_id, role, content, trace_json)
+      SELECT ${requestId}::uuid, s.id, 'user', ${content}, jsonb_build_object('replyId', ${replyId}::text)
+      FROM ${chatSessions} s
+      WHERE s.id = ${sessionId}::uuid AND s.user_id = ${userId}::uuid
+        AND NOT EXISTS (
+          SELECT 1 FROM ${chatMessages} pending
+          WHERE pending.session_id = s.id AND pending.role = 'user'
+            AND pending.created_at > now() - interval '90 seconds'
+            AND pending.trace_json ? 'replyId'
+            AND NOT EXISTS (
+              SELECT 1 FROM ${chatMessages} reply
+              WHERE reply.id = (pending.trace_json->>'replyId')::uuid AND reply.session_id = s.id
+            )
+        )
+      ON CONFLICT (id) DO NOTHING RETURNING id
+    `),
+  ]);
+  const reloaded = await getOrCreateChatSession(userId, sessionId);
+  const session = { ...reloaded, messages: reloaded.messages.filter((message) => message.id !== requestId) };
+  return { session, replyId, claimed: claim.rows.length > 0 } as const;
+}
+
+function emitReply(emit: Emit, text: string, provider: GenieProvider, messageId: string) {
+  for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
+  emit('done', { provider, messageId });
+}
+
+async function replayTurn(session: ChatSession, replyId: string) {
+  const [message] = await getDb().select().from(chatMessages)
+    .where(and(eq(chatMessages.id, replyId), eq(chatMessages.sessionId, session.id), eq(chatMessages.role, 'assistant')));
+  if (!message) {
+    // A concurrent or interrupted request already claimed this ID. Never evaluate it again.
+    return Response.json({ error: 'This chat has a request in progress, or this request was interrupted.' }, {
+      status: 409, headers: { ...noStore, 'Retry-After': '1' },
+    });
+  }
+  const replay = storedTurn.parse(message.traceJson);
+  return stream(async (emit) => {
+    emit('session', sessionPayload(session));
+    for (const trace of replay.trace) emit('trace', trace);
+    if (replay.preview && replay.preview.confirmation_id === session.pendingConfirmationId) emit('preview', replay.preview);
+    if (replay.cart && session.updatedAt <= message.createdAt) emit('cart', replay.cart);
+    if (replay.error) emit('error', { message: replay.error });
+    emitReply(emit, message.content, replay.provider, message.id);
+  });
+}
+
+async function hostedAllowance(userId: string) {
+  if (!process.env.GEMINI_API_KEY?.trim() && !process.env.GROQ_API_KEY?.trim()) return false;
+  const [row] = await getDb().select({ turns: count() }).from(chatMessages)
+    .innerJoin(chatSessions, eq(chatMessages.sessionId, chatSessions.id))
+    .where(and(eq(chatSessions.userId, userId), eq(chatMessages.role, 'user'),
+      gte(chatMessages.createdAt, sql`now() - interval '1 minute'`)));
+  return row.turns <= 6;
+}
+
+const placedOrder = z.object({
+  order_id: z.uuid(), status: z.string(), promised_eta: z.number().int(),
+  total: z.number().int(), already_placed: z.boolean(),
+});
+
+async function runClaimedTurn(
+  original: Awaited<ReturnType<typeof getOrCreateChatSession>>, replyId: string, input: TurnInput, emit: Emit,
+) {
+  let session: ChatSession = original;
+  const userId = session.userId;
+  const message = input.message ?? '';
+  const saved: StoredTurn = { provider: 'fallback', trace: [] };
+  let text = '';
+  const emitSession = () => emit('session', sessionPayload(session));
+  const auditTrace = (entry: TraceEvent) => {
+    emit('trace', entry);
+    if (entry.status !== 'running') saved.trace.push({ ...entry, status: entry.status });
+  };
+
+  try {
+    const extracted = extractSessionConstraints(message);
+    if (extracted.excludedAllergens.length || extracted.maxEtaMinutes !== null) {
+      session = await mergeSessionConstraints(userId, session.id, extracted);
+    }
+    emitSession();
+    const approval = {
+      userText: input.action === 'reject' ? 'cancel' : message,
+      explicitConfirmButton: input.action === 'confirm',
+      highValueConfirmButton: input.action === 'confirm_high_value',
+    };
+    const attemptedApproval = approval.explicitConfirmButton || approval.highValueConfirmButton ||
+      classifyApprovalIntent(approval.userText) === 'approve';
+    if (session.highValuePrompted && attemptedApproval && input.requestId === undefined) {
+      text = 'Confirm again with a new request ID to approve this high-value order.';
+    } else {
+      const decision = await evaluateApprovalGate(session, approval);
+      switch (decision.action) {
+        case 'reject':
+          session = await clearPendingConfirmation(userId, session.id);
+          emitSession();
+          text = 'I cleared the pending order preview.';
+          break;
+        case 'ask_high_value_confirm':
+          emit('session', sessionPayload({ ...session, highValuePrompted: true }));
+          text = `This order totals ₹${decision.total}, above ₹2,000. Please confirm again to place it.`;
+          break;
+        case 'place_order': {
+          const result = await traceTool('place_order', () =>
+            executeApprovedPlaceOrder(userId, decision.confirmationId, decision.highValueAck), auditTrace);
+          if (!result.ok) {
+            text = result.message;
+            break;
+          }
+          const placed = placedOrder.parse(result.output);
+          session = await clearPendingConfirmation(userId, session.id);
+          emitSession();
+          text = `Order ${placed.order_id}: ${placed.status}. Total ₹${placed.total}. Promised ETA ${placed.promised_eta} minutes.`;
+          const bridge = createGenieMcpBridge(userId, session);
+          try {
+            const current = await traceTool('view_cart', () => bridge.call('view_cart'), auditTrace);
+            if (current.ok) {
+              saved.cart = current.output;
+              emit('cart', current.output);
+            }
+          } finally {
+            await bridge.close();
+          }
+          break;
+        }
+        case 'none': {
+          // An unrelated request ends the previous approval, even if it does not edit the cart.
+          // If an approval raced with another turn, ask for a fresh state instead of treating it as a new request.
+          if (attemptedApproval) {
+            text = 'There is no current preview to confirm. Review the chat and preview the cart again if needed.';
+            break;
+          }
+          if (session.pendingConfirmationId) {
+            session = await clearPendingConfirmation(userId, session.id);
+            emitSession();
+          }
+          if (input.action === 'reject') {
+            text = 'There is no pending order preview to cancel.';
+            break;
+          }
+          const bridge = createGenieMcpBridge(userId, session);
+          try {
+            const allowHosted = await hostedAllowance(userId).catch(() => false);
+            const profile = allowHosted ? await getProfile(userId).catch(() => null) : null;
+            const turn = await runGenieTurn({
+              bridge, message, constraints: session, history: original.messages,
+              allowHosted: Boolean(profile),
+              profile: profile ? {
+                diet: profile.diet, allergens: profile.allergens, city: profile.city, defaultBudget: profile.defaultBudget,
+                hasDeliveryAddress: Boolean(profile.address),
+              } : undefined,
+              emitTrace: auditTrace,
+              emitCart: (cart) => { saved.cart = cart; emit('cart', cart); },
+              onPreview: async (preview) => {
+                session = await setPendingConfirmation(userId, session.id, {
+                  confirmationId: preview.confirmation_id, total: preview.total, requiresHighValueAck: preview.requires_high_value_ack,
+                });
+                saved.preview = preview;
+                emit('preview', preview);
+                emitSession();
+              },
+            });
+            text = turn.text;
+            saved.provider = turn.provider;
+          } finally {
+            await bridge.close();
+          }
+          break;
+        }
+      }
+    }
+  } catch {
+    saved.error = 'Chat could not finish this turn.';
+    text = saved.error;
+    emit('error', { message: saved.error });
+  }
+
+  const db = getDb();
+  await db.batch([
+    db.insert(chatMessages).values({ id: replyId, sessionId: session.id, role: 'assistant', content: text, traceJson: saved }),
+    db.update(chatSessions).set({ updatedAt: sql`greatest(${chatSessions.updatedAt}, now())` })
+      .where(and(eq(chatSessions.id, session.id), eq(chatSessions.userId, userId))),
+  ]);
+  emitReply(emit, text, saved.provider, replyId);
+}
+
+export async function POST(request: Request): Promise<Response> {
+  try {
+    const user = await getSessionUser(request);
+    if (!user) return jsonError('Unauthorized', 401);
+    assertSameOrigin(request);
+    const input = turnInput.parse(await request.json());
+    const claim = await claimTurn(user.userId, input);
+    if ('conflict' in claim) return jsonError('This request ID belongs to another chat session.', 409);
+    if (!claim.claimed) return await replayTurn(claim.session, claim.replyId);
+    return stream((emit) => runClaimedTurn(claim.session, claim.replyId, input, emit));
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function GET(request: Request): Promise<Response> {
+  try {
+    const user = await getSessionUser(request);
+    if (!user) return jsonError('Unauthorized', 401);
+    const id = new URL(request.url).searchParams.get('sessionId');
+    const session = await getOrCreateChatSession(user.userId, id === null ? undefined : z.uuid().parse(id));
+    const bridge = createGenieMcpBridge(user.userId, session);
+    try {
+      const cart = await bridge.call('view_cart');
+      if (!cart.ok) return jsonError(cart.message, 503);
+      const messages = session.messages.map(({ traceJson, ...message }) => {
+        const turn = storedTurn.safeParse(traceJson);
+        return { ...message, traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null };
+      });
+      return Response.json({ session: sessionPayload(session), messages, cart: cart.output }, { headers: noStore });
+    } finally {
+      await bridge.close();
+    }
+  } catch (error) {
+    return failure(error);
+  }
+}
