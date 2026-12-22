@@ -3,8 +3,7 @@ import { and, eq, gte, count, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { previewPayload, runGenieTurn, traceTool } from '@/agent/genie';
 import type { TraceEvent } from '@/agent/genie';
-import type { GenieProvider } from '@/agent/llm-router';
-import { createGenieMcpBridge, executeApprovedPlaceOrder } from '@/agent/mcp-bridge';
+import { createGenieMcpBridge, executeApprovedPlaceOrder, genieToolNames } from '@/agent/mcp-bridge';
 import { getDb } from '@/db';
 import { chatMessages, chatSessions } from '@/db/schema';
 import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
@@ -31,6 +30,7 @@ type TurnInput = z.infer<typeof turnInput>;
 const object = z.record(z.string(), z.unknown());
 const storedTurn = z.object({
   provider: z.enum(['gemini', 'groq', 'fallback']),
+  fallbackReason: z.string().max(160).optional(),
   trace: z.array(z.object({
     id: z.uuid(), tool: z.string(), status: z.enum(['ok', 'blocked', 'error']),
     durationMs: z.number().optional(), reasonCode: z.string().optional(),
@@ -42,6 +42,19 @@ const storedTurn = z.object({
 type StoredTurn = z.infer<typeof storedTurn>;
 type EventName = 'session' | 'trace' | 'preview' | 'cart' | 'delta' | 'done' | 'error';
 type Emit = (event: EventName, body: unknown) => void;
+const knownTools = new Set<string>([...genieToolNames, 'place_order']);
+
+function modelHistory(messages: Awaited<ReturnType<typeof getOrCreateChatSession>>['messages']) {
+  return messages.slice(-8).map(({ role, content, traceJson }) => {
+    if (role === 'user') return { role, content };
+    const turn = storedTurn.safeParse(traceJson);
+    // Exclude prior assistant prose and catalogue payloads from the next prompt.
+    const actions = turn.success ? turn.data.trace
+      .filter(({ tool }) => knownTools.has(tool))
+      .map(({ tool, status }) => `${tool} (${status})`).join(', ') : '';
+    return { role, content: actions ? `Prior tool outcomes: ${actions}.` : 'Prior assistant reply omitted.' };
+  });
+}
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status, headers: noStore });
@@ -145,9 +158,9 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function emitReply(emit: Emit, text: string, provider: GenieProvider, messageId: string) {
+function emitReply(emit: Emit, text: string, messageId: string, { provider, fallbackReason }: Pick<StoredTurn, 'provider' | 'fallbackReason'>) {
   for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
-  emit('done', { provider, messageId });
+  emit('done', { provider, messageId, fallbackReason });
 }
 
 async function replayTurn(session: ChatSession, replyId: string) {
@@ -166,7 +179,7 @@ async function replayTurn(session: ChatSession, replyId: string) {
     if (replay.preview && replay.preview.confirmation_id === session.pendingConfirmationId) emit('preview', replay.preview);
     if (replay.cart && session.updatedAt <= message.createdAt) emit('cart', replay.cart);
     if (replay.error) emit('error', { message: replay.error });
-    emitReply(emit, message.content, replay.provider, message.id);
+    emitReply(emit, message.content, message.id, replay);
   });
 }
 
@@ -268,7 +281,7 @@ async function runClaimedTurn(
             const allowHosted = await hostedAllowance(userId).catch(() => false);
             const profile = allowHosted ? await getProfile(userId).catch(() => null) : null;
             const turn = await runGenieTurn({
-              bridge, message, constraints: session, history: original.messages,
+              bridge, message, constraints: session, history: modelHistory(original.messages),
               allowHosted: Boolean(profile),
               profile: profile ? {
                 diet: profile.diet, allergens: profile.allergens, city: profile.city, defaultBudget: profile.defaultBudget,
@@ -287,6 +300,7 @@ async function runClaimedTurn(
             });
             text = turn.text;
             saved.provider = turn.provider;
+            saved.fallbackReason = turn.fallbackReason;
           } finally {
             await bridge.close();
           }
@@ -306,7 +320,7 @@ async function runClaimedTurn(
     db.update(chatSessions).set({ updatedAt: sql`greatest(${chatSessions.updatedAt}, now())` })
       .where(and(eq(chatSessions.id, session.id), eq(chatSessions.userId, userId))),
   ]);
-  emitReply(emit, text, saved.provider, replyId);
+  emitReply(emit, text, replyId, saved);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -339,7 +353,7 @@ export async function GET(request: Request): Promise<Response> {
         return {
           ...message,
           traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null,
-          ...(turn.success ? { provider: turn.data.provider, preview: turn.data.preview } : {}),
+          ...(turn.success ? { provider: turn.data.provider, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview } : {}),
         };
       });
       return Response.json({ session: sessionPayload(session), messages, cart: cart.output }, { headers: noStore });

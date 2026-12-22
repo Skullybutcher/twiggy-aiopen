@@ -18,11 +18,25 @@ describe('explicit session constraints', () => {
     expect(extractSessionConstraints('order something spicy under 300 in 30 minutes, no peanuts'))
       .toEqual({ excludedAllergens: ['peanut'], maxEtaMinutes: 30 });
   });
-  it('normalizes allergen lists, aliases, and unknown restrictions and takes the shortest ETA', () => {
+  it('normalizes known allergens in mixed lists and takes the shortest ETA', () => {
     expect(extractSessionConstraints('Without dairy and eggs; nut-free; allergic to cashew and sesame. Under 25 mins, within 20 min.'))
-      .toEqual({ excludedAllergens: ['dairy', 'egg', 'peanut', 'tree_nut', 'sesame'], maxEtaMinutes: 20 });
+      .toEqual({ excludedAllergens: ['dairy', 'egg', 'peanut', 'tree_nut'], maxEtaMinutes: 20 });
     expect(extractSessionConstraints('no peanuts, no milk and no groundnuts'))
       .toEqual({ excludedAllergens: ['peanut', 'dairy'], maxEtaMinutes: null });
+  });
+  it.each(['no onions please', 'no spice please', 'no sugar', 'no coke', 'I have no idea what to eat'])(
+    'ignores unknown allergen phrases such as %j',
+    (text) => expect(extractSessionConstraints(text).excludedAllergens).toEqual([]),
+  );
+  it.each([
+    ['no peanuts', ['peanut']],
+    ['no cashew', ['tree_nut']],
+    ['nut-free', ['peanut', 'tree_nut']],
+    ['without dairy', ['dairy']],
+    ['no onions, peanut butter and seafood', ['peanut', 'shellfish']],
+    ['tree-nuts-free and without paneer', ['tree_nut', 'dairy']],
+  ])('persists known aliases in %j', (text, expected) => {
+    expect(extractSessionConstraints(text).excludedAllergens).toEqual(expected);
   });
   it('ignores incidental words and invalid time caps', () => {
     for (const text of ['no problem', 'order under 300', 'delay in 0 minutes', 'in 2.5 minutes', 'it contains peanuts']) {

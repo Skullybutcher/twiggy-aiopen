@@ -12,9 +12,11 @@ export function classifyApprovalIntent(text: string): 'approve' | 'reject' | 'ot
 
 export type SessionConstraints = { excludedAllergens: string[]; maxEtaMinutes: number | null };
 
-const exclusion = /\b(?:no|without|allergic\s+to|allergy\s+to)\s+|\b((?:tree[\s_-]+nut|peanut[\s_-]+butter|[a-z]+))[-\s]+free\b/gi;
+const exclusion = /\b(?:no|without|allergic\s+to|allergy\s+to)\s+|\b((?:tree[\s_-]+nuts?|peanut[\s_-]+butter|[a-z]+))[\s_-]+free\b/gi;
 const clauseEnd = /[.!?;\n]|\b(?:but|unless|please|with|in|under|within|from|on|for)\b/i;
 const unrelated = /^(?:no\b|without\b|allergic\b|allergy\b|more than\b|later than\b|problem\b|thanks\b|thank you\b|worries\b|preference\b|restrictions\b|allergies\b|add\b|order\b|deliver\b)/i;
+// Normalization preserves unknown terms for explicit guardrail inputs. Chat infers only canonical exclusions.
+const canonicalAllergens = new Set(['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut']);
 
 export function extractSessionConstraints(text: string): SessionConstraints {
   const allergens: string[] = [];
@@ -36,7 +38,7 @@ export function extractSessionConstraints(text: string): SessionConstraints {
     const minutes = Number(digits);
     if (minutes > 0 && minutes <= 2147483647) maxEtaMinutes = tightenEtaLimit(maxEtaMinutes, minutes);
   }
-  return { excludedAllergens: normalizeAllergens(allergens), maxEtaMinutes };
+  return { excludedAllergens: normalizeAllergens(allergens).filter((term) => canonicalAllergens.has(term)), maxEtaMinutes };
 }
 
 export interface PendingApproval {

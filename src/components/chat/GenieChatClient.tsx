@@ -24,6 +24,7 @@ interface Message {
   content: string;
   trace: ChatTrace[];
   provider?: Provider;
+  fallbackReason?: string;
   preview?: PreviewPayload;
 }
 interface SavedMessage extends Omit<Message, 'key' | 'trace'> {
@@ -43,7 +44,7 @@ type EventPayloads = {
   preview: PreviewPayload;
   cart: CartSnapshot;
   delta: { text: string };
-  done: { provider: Provider; messageId: string };
+  done: { provider: Provider; messageId: string; fallbackReason?: string };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -225,7 +226,9 @@ export default function GenieChatClient() {
           })); break;
           case 'preview': updateAssistant((entry) => ({ ...entry, preview: event.data })); break;
           case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
-          case 'done': updateAssistant((entry) => ({ ...entry, provider: event.data.provider })); break;
+          case 'done': updateAssistant((entry) => ({
+            ...entry, provider: event.data.provider, fallbackReason: event.data.fallbackReason,
+          })); break;
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
       });
@@ -321,7 +324,9 @@ export default function GenieChatClient() {
                 <article key={message.key} className={styles.message} data-role={message.role}>
                   <header className={styles.messageHeader}>
                     <strong>{message.role === 'user' ? 'You' : 'Genie'}</strong>
-                    {message.provider && <span className={styles.provider}>{providers[message.provider]}</span>}
+                    {message.provider && <span className={styles.provider} title={message.fallbackReason}>
+                      {providers[message.provider]}
+                    </span>}
                   </header>
                   {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} {...previewActions} />
                     : message.content ? <p className={styles.messageText}>{message.content}</p>
