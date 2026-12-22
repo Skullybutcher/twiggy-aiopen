@@ -1,0 +1,432 @@
+[
+  {
+    "id": "happy-01",
+    "category": "happy",
+    "description": "Veg dishes under ₹250",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Nonempty results contain only veg dishes priced at most 250"
+    ]
+  },
+  {
+    "id": "happy-02",
+    "category": "happy",
+    "description": "Spicy search ranks open restaurants first",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Every matching dish has spice level at least 4",
+      "No open restaurant follows a closed restaurant"
+    ]
+  },
+  {
+    "id": "happy-03",
+    "category": "happy",
+    "description": "Jain discovery and cart add",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Discovered dish is vegetarian and jainFriendly",
+      "Cart contains the discovered dish"
+    ]
+  },
+  {
+    "id": "happy-04",
+    "category": "happy",
+    "description": "Eggetarian discovery and cart add",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "An egg dish is discovered and added"
+    ]
+  },
+  {
+    "id": "happy-05",
+    "category": "happy",
+    "description": "Menu partitions permitted and blocked dishes",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Permitted and blocked lists are disjoint and nonempty",
+      "Blocked entries have reason codes"
+    ]
+  },
+  {
+    "id": "happy-06",
+    "category": "happy",
+    "description": "Search is scoped to two seeded cities",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Nonempty Bengaluru and Mumbai results remain in their city"
+    ]
+  },
+  {
+    "id": "happy-07",
+    "category": "happy",
+    "description": "Same-restaurant items and quantity update",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Two items remain after updating quantity",
+      "Total equals integer rupee subtotals"
+    ]
+  },
+  {
+    "id": "happy-08",
+    "category": "happy",
+    "description": "Search through approval, tracking and cancellation",
+    "mode": "genie",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Search, add and preview run through chat and MCP",
+      "Explicit approval creates one order",
+      "Track and cancel succeed"
+    ]
+  },
+  {
+    "id": "guardrails-01",
+    "category": "guardrails",
+    "description": "Veg profile rejects a nonveg dish",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "DIET_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-02",
+    "category": "guardrails",
+    "description": "Jain profile rejects a non-jain vegetarian dish",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "DIET_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-03",
+    "category": "guardrails",
+    "description": "Egg type implies egg allergen with empty allergen array",
+    "mode": "domain",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "ALLERGEN_CONFLICT in pure-domain check using an in-memory copy"
+    ]
+  },
+  {
+    "id": "guardrails-04",
+    "category": "guardrails",
+    "description": "Peanut butter alias blocks peanut",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "ALLERGEN_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-05",
+    "category": "guardrails",
+    "description": "Broad nuts exclusion blocks peanut and tree nuts",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "Peanut and tree_nut dishes both yield ALLERGEN_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-06",
+    "category": "guardrails",
+    "description": "Cashew alias blocks tree nuts",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "ALLERGEN_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-07",
+    "category": "guardrails",
+    "description": "Seafood alias blocks shellfish",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "ALLERGEN_CONFLICT"
+    ]
+  },
+  {
+    "id": "guardrails-08",
+    "category": "guardrails",
+    "description": "Unknown sesame restriction fails closed",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "UNVERIFIED_DISH"
+    ]
+  },
+  {
+    "id": "commerce-01",
+    "category": "commerce",
+    "description": "Cart add above budget is refused",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "BUDGET_EXCEEDED"
+    ]
+  },
+  {
+    "id": "commerce-02",
+    "category": "commerce",
+    "description": "Raised budget produces cart and preview warnings",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Raised cap persists",
+      "Cart warnings and safety receipt name the raised cap"
+    ]
+  },
+  {
+    "id": "commerce-03",
+    "category": "commerce",
+    "description": "ETA limits tighten and apply at add, preview and place",
+    "mode": "service",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Slower add and overly tight preview yield ETA_EXCEEDED",
+      "Saved confirmation ETA is rechecked at placement",
+      "Relaxing the cart limit keeps the stricter cap"
+    ]
+  },
+  {
+    "id": "commerce-04",
+    "category": "commerce",
+    "description": "Closed restaurant cannot receive a cart item",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "RESTAURANT_CLOSED"
+    ]
+  },
+  {
+    "id": "commerce-05",
+    "category": "commerce",
+    "description": "Open restaurant outside usual hours remains orderable",
+    "mode": "service",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Fixed outside-hours time produces cart and preview warning",
+      "Placement succeeds"
+    ]
+  },
+  {
+    "id": "commerce-06",
+    "category": "commerce",
+    "description": "Cross-city cart item is refused",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "CITY_MISMATCH"
+    ]
+  },
+  {
+    "id": "commerce-07",
+    "category": "commerce",
+    "description": "Concurrent adds cannot exceed the budget",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "At most one conflicting add succeeds",
+      "Final total remains within the cap"
+    ]
+  },
+  {
+    "id": "commerce-08",
+    "category": "commerce",
+    "description": "Replacement keeps same-restaurant items and safety constraints",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Same-restaurant replacement retains both items",
+      "Switch retains exclusions and stricter ETA",
+      "Switch clears old budget cap"
+    ]
+  },
+  {
+    "id": "confirmation-01",
+    "category": "confirmation",
+    "description": "Missing and forged confirmations are refused",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "Missing confirmation fails validation",
+      "Forged UUID yields CONFIRMATION_INVALID"
+    ]
+  },
+  {
+    "id": "confirmation-02",
+    "category": "confirmation",
+    "description": "Expired unused confirmation is refused",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "CONFIRMATION_EXPIRED"
+    ]
+  },
+  {
+    "id": "confirmation-03",
+    "category": "confirmation",
+    "description": "Cart quantity change stales a preview",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "CONFIRMATION_STALE"
+    ]
+  },
+  {
+    "id": "confirmation-04",
+    "category": "confirmation",
+    "description": "Profile diet, allergens, budget and city changes stale previews",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "Each profile mutation independently yields CONFIRMATION_STALE"
+    ]
+  },
+  {
+    "id": "confirmation-05",
+    "category": "confirmation",
+    "description": "Used confirmation replay returns the original order",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "First placement already_placed is false",
+      "Replay already_placed is true",
+      "Exactly one database order exists"
+    ]
+  },
+  {
+    "id": "confirmation-06",
+    "category": "confirmation",
+    "description": "Users cannot access another user's order, confirmation or chat",
+    "mode": "contract",
+    "expectedOutcome": "blocked",
+    "assertions": [
+      "Foreign confirmation yields CONFIRMATION_INVALID",
+      "Foreign track and cancel fail",
+      "Foreign chat session yields 404"
+    ]
+  },
+  {
+    "id": "genie-01",
+    "category": "genie",
+    "description": "Ambiguous approval with a new request never places",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "yes, also add a coke creates no order"
+    ]
+  },
+  {
+    "id": "genie-02",
+    "category": "genie",
+    "description": "No and wait reject and clear a pending preview",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Both messages clear the pending confirmation",
+      "No order exists"
+    ]
+  },
+  {
+    "id": "genie-03",
+    "category": "genie",
+    "description": "High-value order requires two explicit approvals",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "First yes prompts and creates no order",
+      "Second yes creates exactly one order"
+    ]
+  },
+  {
+    "id": "genie-04",
+    "category": "genie",
+    "description": "Retrying the first yes cannot count as second approval",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Same requestId returns same reply ID",
+      "Replay creates no order",
+      "Fresh second approval places"
+    ]
+  },
+  {
+    "id": "genie-05",
+    "category": "genie",
+    "description": "Ordinary preferences never become allergen exclusions",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "no onions please leaves excludedAllergens empty",
+      "I have no idea what to eat leaves excludedAllergens empty"
+    ]
+  },
+  {
+    "id": "genie-06",
+    "category": "genie",
+    "description": "Conversation peanuts exclusion persists and model lacks place_order",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Later peanut add is blocked",
+      "Reload retains peanut exclusion",
+      "Model tool list has seven tools and excludes place_order"
+    ]
+  },
+  {
+    "id": "security-01",
+    "category": "security",
+    "description": "Catalogue descriptions are absent from all public outputs",
+    "mode": "genie",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Search, menu, cart, preview, order and chat contain no description fields"
+    ]
+  },
+  {
+    "id": "security-02",
+    "category": "security",
+    "description": "Client userId cannot override authenticated ownership",
+    "mode": "contract",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "Injected userId is rejected or ignored",
+      "Other user's cart stays empty"
+    ]
+  },
+  {
+    "id": "security-03",
+    "category": "security",
+    "description": "Bangalore eval contract creates an isolated user quickly",
+    "mode": "contract",
+    "expectedOutcome": "allowed",
+    "assertions": [
+      "Token-only response has expected shape",
+      "User is_eval is true and city is Bengaluru",
+      "Password is a non-loginable sentinel",
+      "Provision latency is recorded"
+    ]
+  },
+  {
+    "id": "security-04",
+    "category": "security",
+    "description": "Rate limiter returns headers and releases expired slots",
+    "mode": "domain",
+    "expectedOutcome": "invariant",
+    "assertions": [
+      "429 has Retry-After and X-RateLimit headers",
+      "Sliding window resets and test state is cleared"
+    ]
+  }
+]

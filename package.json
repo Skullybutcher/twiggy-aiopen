@@ -12,7 +12,9 @@
     "inspect:data": "node --experimental-strip-types scripts/inspect-dataset.ts",
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
-    "db:seed": "node --experimental-strip-types src/db/seed.ts"
+    "db:seed": "node --experimental-strip-types src/db/seed.ts",
+    "eval:offline": "npx tsx scripts/eval.ts --mode=offline",
+    "eval:live": "npx tsx scripts/eval.ts --mode=live --delay-ms=6500"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.148",
