@@ -27,7 +27,7 @@ const nonveg = dishData.find((row) => row.restaurant_id === restaurant.id && row
 const gluten = dishData.find((row) => row.restaurant_id === restaurant.id && row.veg_type === 'veg' && row.allergens.includes('gluten') && !row.allergens.includes('peanut'))!;
 const closedRestaurant = restaurantData.find((row) => !row.is_open)!;
 const closedDish = dishData.find((row) => row.restaurant_id === closedRestaurant.id)!;
-const secondRestaurant = restaurantData.find((row) => row.id !== restaurant.id && row.is_open && row.open_hours === '10:00-23:00' && dishData.some((dish) => dish.restaurant_id === row.id && dish.veg_type === 'veg' && !dish.allergens.includes('peanut')))!;
+const secondRestaurant = restaurantData.find((row) => row.id !== restaurant.id && row.city === restaurant.city && row.is_open && row.open_hours === '10:00-23:00' && dishData.some((dish) => dish.restaurant_id === row.id && dish.veg_type === 'veg' && !dish.allergens.includes('peanut')))!;
 const secondDish = dishData.find((row) => row.restaurant_id === secondRestaurant.id && row.veg_type === 'veg' && !row.allergens.includes('peanut'))!;
 const now = new Date('2026-12-21T07:00:00Z');
 const emails = [`cart-${randomUUID()}@example.com`, `cart-${randomUUID()}@example.com`];
@@ -115,11 +115,11 @@ describe('guarded cart with Neon', () => {
     expect(await viewCart(a.user.id, now)).toEqual(before);
   }, 60000);
 
-  it('enforces budget shortfalls and cannot bypass the cap with same-restaurant replaceCart', async () => {
+  it('enforces budget shortfalls and keeps the existing cap on ordinary adds', async () => {
     const cart = await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, maxTotal: 600 }, now);
     const response = await PATCH(request('PATCH', { dishId: safe.id, quantity: 2 }));
     expect(response.status).toBe(422); expect(await response.json()).toEqual({ error: { reasonCode: 'BUDGET_EXCEEDED', message: expect.any(String), details: { projectedTotal: safe.price * 2, cap: 600, shortfall: safe.price * 2 - 600 } } });
-    await expect(setCartItem(a.user.id, { dishId: another.id, quantity: 1, replaceCart: true }, now)).rejects.toBeInstanceOf(GuardrailError);
+    await expect(setCartItem(a.user.id, { dishId: another.id, quantity: 1 }, now)).rejects.toBeInstanceOf(GuardrailError);
     expect(await viewCart(a.user.id, now)).toEqual(cart);
     const raised = await setCartItem(a.user.id, { dishId: safe.id, quantity: 2, maxTotal: 1000 }, now);
     expect(raised.budgetCap).toBe(1000); expect(raised.total).toBe(safe.price * 2);
@@ -200,5 +200,52 @@ describe('guarded cart with Neon', () => {
     expect((await DELETE(request('DELETE', undefined, 'bearer', '?dishId='))).status).toBe(400);
     expect((await POST(request('POST', { dishId: 'D9999', quantity: 1 }))).status).toBe(404);
     expect(await viewCart(a.user.id, now)).toEqual(before);
+  }, 30000);
+
+  it('keeps conversation allergens and the tightest ETA, including when assessing existing items', async () => {
+    await clearCart(a.user.id);
+    await getDb().update(profiles).set({ allergens: [] }).where(eq(profiles.userId, a.user.id));
+    try {
+      const first = await setCartItem(a.user.id, { dishId: another.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30 }, now);
+      await expect(setCartItem(a.user.id, { dishId: peanut.id, quantity: 1 }, now)).rejects.toMatchObject({ reasonCode: 'ALLERGEN_CONFLICT' });
+      const safeAllergen = another.allergens[0];
+      expect(safeAllergen).toBeDefined();
+      await expect(setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: [safeAllergen] }, now))
+        .rejects.toMatchObject({ reasonCode: 'ALLERGEN_CONFLICT' });
+      expect(await viewCart(a.user.id, now)).toEqual(first);
+      await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['shellfish'], maxEtaMinutes: 25 }, now);
+      await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, maxEtaMinutes: 45 }, now);
+      const [stored] = await getDb().select().from(carts).where(eq(carts.userId, a.user.id));
+      expect(stored).toMatchObject({ excludedAllergens: ['peanut', 'shellfish'], maxEtaMinutes: 25 });
+    } finally {
+      await clearCart(a.user.id);
+      await getDb().update(profiles).set({ allergens: ['peanut'] }).where(eq(profiles.userId, a.user.id));
+    }
+  }, 30000);
+
+  it('warns on an elevated cap and resets conversation limits when replacing or emptying the cart', async () => {
+    await clearCart(a.user.id);
+    await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30, maxTotal: 6000 }, now);
+    expect((await viewCart(a.user.id, now)).warnings).toContain('Cart budget cap (₹6000) is above your profile default (₹5000).');
+    const replacement = await setCartItem(a.user.id, { dishId: safe.id, quantity: 2, replaceCart: true }, now);
+    expect(replacement).toMatchObject({ budgetCap: null, items: [{ dishId: safe.id, quantity: 2 }], warnings: [] });
+    const load = async () => (await getDb().select().from(carts).where(eq(carts.userId, a.user.id)))[0];
+    expect(await load()).toMatchObject({ excludedAllergens: [], maxEtaMinutes: null });
+    await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30 }, now);
+    await setCartItem(a.user.id, { dishId: safe.id, quantity: 0 }, now);
+    expect(await load()).toMatchObject({ excludedAllergens: [], maxEtaMinutes: null, budgetCap: null });
+  }, 30000);
+
+  it('refuses an open cross-city restaurant before changing the cart', async () => {
+    const before = await viewCart(a.user.id, now);
+    const city = restaurant.city === 'Mumbai' ? 'Bengaluru' : 'Mumbai';
+    await getDb().update(profiles).set({ city }).where(eq(profiles.userId, a.user.id));
+    try {
+      await expect(setCartItem(a.user.id, { dishId: safe.id, quantity: 1, replaceCart: true }, now))
+        .rejects.toMatchObject({ reasonCode: 'CITY_MISMATCH' });
+      expect(await viewCart(a.user.id, now)).toEqual(before);
+    } finally {
+      await getDb().update(profiles).set({ city: restaurant.city }).where(eq(profiles.userId, a.user.id));
+    }
   }, 30000);
 });

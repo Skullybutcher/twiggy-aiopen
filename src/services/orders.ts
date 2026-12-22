@@ -5,7 +5,7 @@ import { getDb } from '@/db';
 import { cartItems, carts, confirmations, dishes, profiles, restaurants, orderEvents, orderItems, orders } from '@/db/schema';
 import { canCancelOrder, deriveOrderProgress, ORDER_PROGRESSION } from '@/domain/lifecycle';
 import type { OrderStatus } from '@/domain/lifecycle';
-import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText } from '@/domain/guardrails';
+import { budgetCapWarning, checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, tightenEtaLimit } from '@/domain/guardrails';
 import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
 import { authenticateBearerToken } from '@/services/tokens';
 
@@ -141,15 +141,23 @@ export function orderErrorResponse(error: unknown): Response {
   return response.status === 500 ? Response.json({ error: 'Order unavailable' }, { status: 500 }) : response;
 }
 
+type ProfileSnapshot = Pick<typeof profiles.$inferSelect, 'diet' | 'allergens' | 'lat' | 'lng' | 'defaultBudget' | 'city' | 'address'>;
+
 export interface OrderSnapshot {
   userId: string; restaurantId: string; cartVersion: number; address: string;
   budgetCap: number; total: number;
+  profile: ProfileSnapshot;
+  excludedAllergens: string[];
+  maxEtaMinutes: number | null;
   items: ReadonlyArray<{ dishId: string; quantity: number; unitPrice: number }>;
 }
 export function hashOrderSnapshot(snapshot: OrderSnapshot): string {
+  const { diet, allergens, lat, lng, defaultBudget, city, address } = snapshot.profile;
   const canonical = {
     userId: snapshot.userId, restaurantId: snapshot.restaurantId, cartVersion: snapshot.cartVersion,
     address: snapshot.address, budgetCap: snapshot.budgetCap, total: snapshot.total,
+    profile: { diet, allergens: [...allergens].sort(), lat, lng, defaultBudget, city, address },
+    excludedAllergens: [...snapshot.excludedAllergens].sort(), maxEtaMinutes: snapshot.maxEtaMinutes,
     items: snapshot.items.map(({ dishId, quantity, unitPrice }) => ({ dishId, quantity, unitPrice }))
       .sort((a, b) => a.dishId < b.dishId ? -1 : a.dishId > b.dishId ? 1 : 0),
   };
@@ -190,7 +198,13 @@ function checkoutValues(state: CheckoutState, userId: string, address: string) {
   const items = state.entries.map(({ item, dish }) => ({ dishId: dish.id, name: sanitizeCatalogText(dish.name), quantity: item.quantity, unitPrice: dish.price, subtotal: dish.price * item.quantity, prepMinutes: dish.prepMinutes }));
   const total = items.reduce((sum, item) => sum + item.subtotal, 0);
   const budgetCap = state.cart.budgetCap ?? state.profile.defaultBudget;
-  return { items, total, budgetCap, hash: hashOrderSnapshot({ userId, restaurantId: state.restaurant.id, cartVersion: state.cart.version, address, budgetCap, total, items }) };
+  const { diet, allergens, lat, lng, defaultBudget, city, address: profileAddress } = state.profile;
+  const profile = { diet, allergens, lat, lng, defaultBudget, city, address: profileAddress };
+  const hash = hashOrderSnapshot({
+    userId, restaurantId: state.restaurant.id, cartVersion: state.cart.version, address, budgetCap, total, items, profile,
+    excludedAllergens: state.cart.excludedAllergens, maxEtaMinutes: state.cart.maxEtaMinutes,
+  });
+  return { items, total, budgetCap, profile, hash };
 }
 function deliveryPoint(state: CheckoutState) {
   if (state.profile.lat !== null && state.profile.lng !== null) return { lat: state.profile.lat, lng: state.profile.lng };
@@ -198,22 +212,25 @@ function deliveryPoint(state: CheckoutState) {
   if (!city.success) throw new PreviewError('DELIVERY_LOCATION_REQUIRED', 'Set a delivery city or coordinates in your profile.');
   return cityCentres[city.data];
 }
-function checkCheckout(state: CheckoutState, values: ReturnType<typeof checkoutValues>, now: Date, maxEtaMinutes?: number | null, enforce = false, ack = false) {
+function checkCheckout(state: CheckoutState, values: ReturnType<typeof checkoutValues>, now: Date, requestedEta?: number | null, enforce = false, ack = false) {
   const etaMinutes = calculateEtaMinutes({ prepMinutes: cartPrepMinutes(values.items.map((item) => item.prepMinutes)), from: { lat: state.restaurant.lat, lng: state.restaurant.lng }, to: deliveryPoint(state) }).etaMinutes;
+  const maxEtaMinutes = tightenEtaLimit(state.cart.maxEtaMinutes, requestedEta);
+  const restaurantOpen = isRestaurantOpen(state.restaurant.isOpen, state.restaurant.openHours, now);
   let requiresHighValueAck = false;
   for (const { item, dish } of state.entries) {
     const veg = z.enum(['veg', 'egg', 'nonveg']).safeParse(dish.vegType);
     const result = checkDishGuardrails({
       user: { diet: dietInput.parse(state.profile.diet), allergens: state.profile.allergens, defaultBudget: state.profile.defaultBudget },
-      constraints: { budgetCap: values.budgetCap, maxEtaMinutes, highValueAcknowledged: ack },
+      userCity: state.profile.city, restaurantCity: state.restaurant.city,
+      constraints: { budgetCap: values.budgetCap, maxEtaMinutes, extraAllergens: state.cart.excludedAllergens, highValueAcknowledged: ack },
       cart: { restaurantId: state.cart.restaurantId, currentTotal: values.total, currentItemSubtotal: dish.price * item.quantity },
       dish: { id: dish.id, restaurantId: dish.restaurantId, price: dish.price, vegType: veg.success ? veg.data : null, jainFriendly: dish.jainFriendly, allergens: dish.allergens },
-      quantity: item.quantity, restaurantOpen: isRestaurantOpen(state.restaurant.isOpen, state.restaurant.openHours, now), etaMinutes, enforceHighValueAck: enforce,
+      quantity: item.quantity, restaurantOpen, etaMinutes, enforceHighValueAck: enforce,
     });
     if (!result.allowed) throw new GuardrailError(result.reasonCode, result.message, result.details);
     requiresHighValueAck ||= result.requiresHighValueAck;
   }
-  return { etaMinutes, requiresHighValueAck };
+  return { etaMinutes, maxEtaMinutes, requiresHighValueAck };
 }
 
 export async function previewOrder(userId: string, input: unknown = {}, now = new Date()) {
@@ -225,12 +242,14 @@ export async function previewOrder(userId: string, input: unknown = {}, now = ne
   const values = checkoutValues(state, userId, address);
   const checked = checkCheckout(state, values, now, parsed.maxEtaMinutes);
   const confirmationId = randomUUID(); const expiresAt = new Date(now.getTime() + 600000);
-  await getDb().insert(confirmations).values({ id: confirmationId, userId, cartId: state.cart.id, cartVersion: state.cart.version, snapshotHash: values.hash, total: values.total, expiresAt, address, maxEtaMinutes: parsed.maxEtaMinutes ?? null });
+  await getDb().insert(confirmations).values({ id: confirmationId, userId, cartId: state.cart.id, cartVersion: state.cart.version, snapshotHash: values.hash, total: values.total, expiresAt, address, maxEtaMinutes: checked.maxEtaMinutes });
+  const budgetWarning = budgetCapWarning(state.cart.budgetCap, state.profile.defaultBudget);
   return {
     confirmationId, expiresAt,
     restaurant: { id: state.restaurant.id, name: sanitizeCatalogText(state.restaurant.name), cuisine: sanitizeCatalogText(state.restaurant.cuisine) },
     items: values.items, total: values.total, etaMinutes: checked.etaMinutes, address,
-    safetyReceipt: { dietChecked: state.profile.diet, allergensChecked: normalizeAllergens(state.profile.allergens), budgetCap: values.budgetCap, total: values.total, restaurantOpen: true,
+    safetyReceipt: { dietChecked: state.profile.diet, allergensChecked: normalizeAllergens([...state.profile.allergens, ...state.cart.excludedAllergens]), budgetCap: values.budgetCap, total: values.total, restaurantOpen: true,
+      warnings: budgetWarning ? [budgetWarning] : [],
       disclaimer: 'Allergen checks rely on restaurant-provided dataset data. Confirm severe allergies with the restaurant.' },
     requiresHighValueAck: checked.requiresHighValueAck,
   };
@@ -272,8 +291,7 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
     if (parsed.tokenSpendLimit != null && values.total > parsed.tokenSpendLimit) throw new GuardrailError('SPEND_LIMIT_EXCEEDED', 'Order exceeds this token’s spend limit.', { total: values.total, limit: parsed.tokenSpendLimit });
     const checked = checkCheckout(state, values, now, confirmation.maxEtaMinutes, true, parsed.highValueAck === true);
     const orderId = randomUUID();
-    const profileSnapshot = { diet: state.profile.diet, allergens: state.profile.allergens, default_budget: state.profile.defaultBudget, lat: state.profile.lat, lng: state.profile.lng, city: state.profile.city };
-    const restaurantSnapshot = { id: state.restaurant.id, is_open: state.restaurant.isOpen, open_hours: state.restaurant.openHours, lat: state.restaurant.lat, lng: state.restaurant.lng };
+    const restaurantSnapshot = { id: state.restaurant.id, is_open: state.restaurant.isOpen, open_hours: state.restaurant.openHours, lat: state.restaurant.lat, lng: state.restaurant.lng, city: state.restaurant.city };
     const itemSnapshot = state.entries.map(({ item, dish }) => ({ dish_id: dish.id, quantity: item.quantity, unit_price: dish.price, name: dish.name, restaurant_id: dish.restaurantId, veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens, prep_minutes: dish.prepMinutes }));
     // Lock and compare the exact facts checked above, then claim, insert and clear
     // in ONE statement. No JS transaction callback is needed for Neon HTTP.
@@ -295,8 +313,10 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
           AND f.address=${confirmation.address} AND f.max_eta_minutes IS NOT DISTINCT FROM ${confirmation.maxEtaMinutes}::integer
           AND c.version=${state.cart.version} AND f.cart_version=c.version AND c.restaurant_id=${state.restaurant.id}
           AND c.budget_cap IS NOT DISTINCT FROM ${state.cart.budgetCap}::integer
-          AND jsonb_build_object('diet',p.diet,'allergens',p.allergens,'default_budget',p.default_budget,'lat',p.lat,'lng',p.lng,'city',p.city)=${JSON.stringify(profileSnapshot)}::jsonb
-          AND jsonb_build_object('id',r.id,'is_open',r.is_open,'open_hours',r.open_hours,'lat',r.lat,'lng',r.lng)=${JSON.stringify(restaurantSnapshot)}::jsonb
+          AND to_jsonb(c.excluded_allergens)=${JSON.stringify(state.cart.excludedAllergens)}::jsonb
+          AND c.max_eta_minutes IS NOT DISTINCT FROM ${state.cart.maxEtaMinutes}::integer
+          AND jsonb_build_object('diet',p.diet,'allergens',p.allergens,'defaultBudget',p.default_budget,'lat',p.lat,'lng',p.lng,'city',p.city,'address',p.address)=${JSON.stringify(values.profile)}::jsonb
+          AND jsonb_build_object('id',r.id,'is_open',r.is_open,'open_hours',r.open_hours,'lat',r.lat,'lng',r.lng,'city',r.city)=${JSON.stringify(restaurantSnapshot)}::jsonb
           AND (SELECT jsonb_agg(to_jsonb(dish_lock) ORDER BY dish_id) FROM dish_lock)=${JSON.stringify(itemSnapshot)}::jsonb
       ), claimed AS (
         UPDATE ${confirmations} SET used_at=${now.toISOString()}::timestamptz, order_id=${orderId}::uuid
@@ -313,7 +333,8 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
       ), emptied AS (
         DELETE FROM ${cartItems} WHERE cart_id IN (SELECT cart_id FROM claimed) RETURNING id
       ), reset AS (
-        UPDATE ${carts} SET restaurant_id=NULL,budget_cap=NULL,version=version+1,updated_at=${now.toISOString()}::timestamp
+        UPDATE ${carts} SET restaurant_id=NULL,budget_cap=NULL,excluded_allergens='{}'::text[],max_eta_minutes=NULL,
+          version=version+1,updated_at=${now.toISOString()}::timestamp
         WHERE id IN (SELECT cart_id FROM claimed) AND user_id=${userId} RETURNING id
       ) SELECT id FROM placed`);
     if (result.rows.length) return { orderId, status: 'PLACED' as OrderStatus, total: values.total, promisedEta: checked.etaMinutes, address: confirmation.address, placedAt: now, idempotent: false };

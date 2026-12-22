@@ -82,6 +82,8 @@ export const carts = pgTable('carts', {
   userId: uuid('user_id').notNull().unique().references(() => users.id, { onDelete: 'cascade' }),
   restaurantId: text('restaurant_id').references(() => restaurants.id),
   budgetCap: integer('budget_cap'),
+  excludedAllergens: text('excluded_allergens').array().notNull().default(sql`'{}'::text[]`),
+  maxEtaMinutes: integer('max_eta_minutes'),
   version: integer('version').notNull().default(1),
   updatedAt: timestamp('updated_at').defaultNow(),
 });

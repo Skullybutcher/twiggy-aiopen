@@ -4,7 +4,7 @@ import type { SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
 import { cartItems, carts, dishes, restaurants } from '@/db/schema';
-import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, stripUntrustedRestaurantFields } from '@/domain/guardrails';
+import { budgetCapWarning, checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, stripUntrustedRestaurantFields, tightenEtaLimit } from '@/domain/guardrails';
 import type { GuardrailResult } from '@/domain/guardrails';
 import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
 import { isRestaurantOpen } from '@/domain/hours';
@@ -18,6 +18,7 @@ export const cartItemInput = z.strictObject({
   dishId: z.string().trim().min(1).max(100),
   quantity: z.number().int().min(0).max(20),
   maxTotal: z.number().int().positive().max(2147483647).optional(),
+  maxEtaMinutes: z.number().int().positive().max(2147483647).optional(),
   replaceCart: z.boolean().optional(),
   extraAllergens: z.array(z.string().trim().min(1)).transform(normalizeAllergens).optional(),
 });
@@ -50,9 +51,10 @@ async function loadState(userId: string) {
   };
 }
 type CartState = Awaited<ReturnType<typeof loadState>>;
-function totalOf(state: CartState): number {
-  return state.entries.reduce((total, entry) => total + entry.dish.price * entry.item.quantity, 0);
-}
+type CartLimits = Pick<typeof carts.$inferSelect, 'budgetCap' | 'excludedAllergens' | 'maxEtaMinutes'>;
+type CartLine = { dish: Dish; quantity: number };
+const emptyLimits: CartLimits = { budgetCap: null, excludedAllergens: [], maxEtaMinutes: null };
+
 function locationOf(profile: Profile) {
   if (profile.lat !== null && profile.lng !== null) return { lat: profile.lat, lng: profile.lng };
   const city = cityInput.safeParse(profile.city);
@@ -62,22 +64,26 @@ function etaFor(profile: Profile, restaurant: Restaurant, prepMinutes: number): 
   const to = locationOf(profile);
   return to ? calculateEtaMinutes({ prepMinutes, from: { lat: restaurant.lat, lng: restaurant.lng }, to }).etaMinutes : null;
 }
-function check(profile: Profile, dish: Dish, restaurant: Restaurant, state: CartState, quantity: number,
-  cap: number, now: Date, replacing = false, extraAllergens: string[] = []) {
-  const veg = catalogDiet.safeParse(dish.vegType);
-  const oldItem = state.entries.find((entry) => entry.dish.id === dish.id);
-  return checkDishGuardrails({
-    user: { diet: dietInput.parse(profile.diet), allergens: profile.allergens, defaultBudget: profile.defaultBudget },
-    constraints: { budgetCap: cap, extraAllergens },
-    cart: {
-      restaurantId: state.cart?.restaurantId ?? null,
-      currentTotal: replacing ? 0 : totalOf(state),
-      currentItemSubtotal: replacing ? 0 : oldItem ? oldItem.dish.price * oldItem.item.quantity : 0,
-    },
-    dish: { id: dish.id, restaurantId: dish.restaurantId, price: dish.price, vegType: veg.success ? veg.data : null, jainFriendly: dish.jainFriendly, allergens: dish.allergens },
-    quantity, restaurantOpen: isRestaurantOpen(restaurant.isOpen, restaurant.openHours, now),
-    etaMinutes: etaFor(profile, restaurant, dish.prepMinutes), replaceCart: replacing,
+function checkCartItems(profile: Profile, restaurant: Restaurant, restaurantId: string | null,
+  lines: CartLine[], limits: CartLimits, now: Date) {
+  const total = lines.reduce((sum, { dish, quantity }) => sum + dish.price * quantity, 0);
+  const etaMinutes = lines.length
+    ? etaFor(profile, restaurant, cartPrepMinutes(lines.map(({ dish }) => dish.prepMinutes)))
+    : null;
+  const restaurantOpen = isRestaurantOpen(restaurant.isOpen, restaurant.openHours, now);
+  const user = { diet: dietInput.parse(profile.diet), allergens: profile.allergens, defaultBudget: profile.defaultBudget };
+  const decisions = lines.map(({ dish, quantity }) => {
+    const veg = catalogDiet.safeParse(dish.vegType);
+    const result = checkDishGuardrails({
+      user, userCity: profile.city, restaurantCity: restaurant.city,
+      constraints: { budgetCap: limits.budgetCap, extraAllergens: limits.excludedAllergens, maxEtaMinutes: limits.maxEtaMinutes },
+      cart: { restaurantId, currentTotal: total, currentItemSubtotal: dish.price * quantity },
+      dish: { id: dish.id, restaurantId: dish.restaurantId, price: dish.price, vegType: veg.success ? veg.data : null, jainFriendly: dish.jainFriendly, allergens: dish.allergens },
+      quantity, restaurantOpen, etaMinutes,
+    });
+    return { dish, result };
   });
+  return { decisions, etaMinutes };
 }
 function restaurantOutput(restaurant: Restaurant, now: Date) {
   const safe = stripUntrustedRestaurantFields(restaurant);
@@ -95,10 +101,16 @@ export async function viewCart(userId: string, now = new Date()) {
     quantity: item.quantity, subtotal: dish.price * item.quantity, prepMinutes: dish.prepMinutes,
   }));
   const warnings = new Set<string>();
+  const limits = state.cart ?? emptyLimits;
+  const budgetWarning = budgetCapWarning(limits.budgetCap, profile.defaultBudget);
+  if (budgetWarning) warnings.add(budgetWarning);
   let requiresHighValueAck = false;
+  let etaMinutes: number | null = null;
   if (state.restaurant) {
-    for (const { dish, item } of state.entries) {
-      const result = check(profile, dish, state.restaurant, state, item.quantity, state.cart?.budgetCap ?? profile.defaultBudget, now);
+    const lines = state.entries.map(({ dish, item }) => ({ dish, quantity: item.quantity }));
+    const checked = checkCartItems(profile, state.restaurant, state.restaurant.id, lines, limits, now);
+    etaMinutes = checked.etaMinutes;
+    for (const { dish, result } of checked.decisions) {
       if (!result.allowed) warnings.add(`${sanitizeCatalogText(dish.name)}: ${result.message}`);
       else {
         result.warnings.forEach((warning) => warnings.add(warning));
@@ -106,34 +118,47 @@ export async function viewCart(userId: string, now = new Date()) {
       }
     }
   }
-  const prepMinutes = cartPrepMinutes(items.map((item) => item.prepMinutes));
   return {
     cartId: state.cart?.id ?? null, version: state.cart?.version ?? 0,
     restaurant: state.restaurant && items.length ? restaurantOutput(state.restaurant, now) : null,
-    items, total: totalOf(state), budgetCap: state.cart?.budgetCap ?? null,
-    etaMinutes: state.restaurant && items.length ? etaFor(profile, state.restaurant, prepMinutes) : null,
+    items, total: items.reduce((sum, item) => sum + item.subtotal, 0), budgetCap: limits.budgetCap,
+    excludedAllergens: limits.excludedAllergens, maxEtaMinutes: limits.maxEtaMinutes, etaMinutes,
     warnings: [...warnings], requiresHighValueAck,
   };
 }
 
-function updateCartStatement(userId: string, state: CartState, restaurantId: string | null, cap: number | null): SQL {
+function updateCartStatement(userId: string, state: CartState, restaurantId: string | null, limits: CartLimits): SQL {
+  const allergens = sql`ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(limits.excludedAllergens)}::jsonb))`;
   if (!state.cart) {
-    return sql`INSERT INTO ${carts} ("id", "user_id", "restaurant_id", "budget_cap", "version")
-      VALUES (${randomUUID()}, ${userId}, ${restaurantId}, ${cap}, 1)
+    return sql`INSERT INTO ${carts} ("id", "user_id", "restaurant_id", "budget_cap", "excluded_allergens", "max_eta_minutes", "version")
+      VALUES (${randomUUID()}, ${userId}, ${restaurantId}, ${limits.budgetCap}, ${allergens}, ${limits.maxEtaMinutes}, 1)
       ON CONFLICT ("user_id") DO NOTHING RETURNING "id"`;
   }
-  return sql`UPDATE ${carts} SET "restaurant_id" = ${restaurantId}, "budget_cap" = ${cap},
+  return sql`UPDATE ${carts} SET "restaurant_id" = ${restaurantId}, "budget_cap" = ${limits.budgetCap},
+      "excluded_allergens" = ${allergens}, "max_eta_minutes" = ${limits.maxEtaMinutes},
       "version" = "version" + 1, "updated_at" = now()
       WHERE "id" = ${state.cart.id} AND "user_id" = ${userId} AND "version" = ${state.cart.version}
       RETURNING "id"`;
 }
 
-async function removeItems(userId: string, dishId: string | undefined, now: Date) {
+type CartItemInput = z.output<typeof cartItemInput>;
+function cartLimits(current: CartLimits, input: Pick<CartItemInput, 'maxTotal' | 'extraAllergens' | 'maxEtaMinutes'>): CartLimits {
+  return {
+    budgetCap: input.maxTotal ?? current.budgetCap,
+    excludedAllergens: normalizeAllergens([...current.excludedAllergens, ...(input.extraAllergens ?? [])]),
+    maxEtaMinutes: tightenEtaLimit(current.maxEtaMinutes, input.maxEtaMinutes),
+  };
+}
+
+async function removeItems(userId: string, dishId: string | undefined, now: Date,
+  input: Pick<CartItemInput, 'extraAllergens' | 'maxEtaMinutes'> = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const state = await loadState(userId);
     if (!state.cart) return viewCart(userId, now);
     const remaining = dishId === undefined ? [] : state.entries.filter((entry) => entry.dish.id !== dishId);
-    const mutation = updateCartStatement(userId, state, remaining.length ? state.cart.restaurantId : null, remaining.length ? state.cart.budgetCap : null);
+    const { extraAllergens, maxEtaMinutes } = input;
+    const limits = remaining.length ? cartLimits(state.cart, { extraAllergens, maxEtaMinutes }) : emptyLimits;
+    const mutation = updateCartStatement(userId, state, remaining.length ? state.cart.restaurantId : null, limits);
     const condition = dishId === undefined ? sql`true` : sql`"dish_id" = ${dishId}`;
     const result = await getDb().execute(sql`
       WITH changed AS (${mutation}),
@@ -147,7 +172,7 @@ async function removeItems(userId: string, dishId: string | undefined, now: Date
 export async function setCartItem(userId: string, input: unknown, now = new Date()) {
   const parsed = cartItemInput.parse(input);
   // Removing an item remains possible when the restaurant is closed or a profile changed.
-  if (parsed.quantity === 0) return removeItems(userId, parsed.dishId, now);
+  if (parsed.quantity === 0) return removeItems(userId, parsed.dishId, now, parsed);
   for (let attempt = 0; attempt < 5; attempt++) {
     const [profile, state, targets] = await Promise.all([
       getProfile(userId), loadState(userId),
@@ -156,17 +181,25 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
     ]);
     const target = targets[0];
     if (!target) throw new DishNotFoundError();
-    const replacing = parsed.replaceCart === true && state.cart?.restaurantId !== target.restaurant.id;
-    const cap = parsed.maxTotal ?? state.cart?.budgetCap ?? profile.defaultBudget;
-    const result = check(profile, target.dish, target.restaurant, state, parsed.quantity, cap, now, replacing, parsed.extraAllergens);
-    if (!result.allowed) throw new GuardrailError(result);
-    const mutation = updateCartStatement(userId, state, target.restaurant.id, cap);
+    const replacing = parsed.replaceCart === true;
+    const limits = cartLimits(replacing ? emptyLimits : state.cart ?? emptyLimits, parsed);
+    const lines = [{ dish: target.dish, quantity: parsed.quantity }];
+    if (!replacing) {
+      for (const { dish, item } of state.entries) {
+        if (dish.id !== target.dish.id) lines.push({ dish, quantity: item.quantity });
+      }
+    }
+    const restaurantId = replacing ? target.restaurant.id : state.cart?.restaurantId ?? null;
+    const { decisions } = checkCartItems(profile, target.restaurant, restaurantId, lines, limits, now);
+    const blocked = decisions.find(({ result }) => !result.allowed)?.result;
+    if (blocked && !blocked.allowed) throw new GuardrailError(blocked);
+    const mutation = updateCartStatement(userId, state, target.restaurant.id, limits);
     // One parameterized SQL statement is atomic over Neon HTTP. Only the successful
     // version update can change items; losing requests reload and recheck guardrails.
-    // On a restaurant switch the deleted rows and inserted dish are disjoint.
+    // Keep the target out of the delete so a same-restaurant replacement can upsert it.
     const written = await getDb().execute(sql`
       WITH changed AS (${mutation}),
-      removed AS (DELETE FROM ${cartItems} WHERE "cart_id" IN (SELECT "id" FROM changed) AND ${replacing} RETURNING "id")
+      removed AS (DELETE FROM ${cartItems} WHERE "cart_id" IN (SELECT "id" FROM changed) AND ${replacing} AND "dish_id" <> ${target.dish.id} RETURNING "id")
       INSERT INTO ${cartItems} ("id", "cart_id", "dish_id", "quantity", "added_by")
       SELECT ${randomUUID()}::uuid, "id", ${target.dish.id}, ${parsed.quantity}, ${userId}::uuid FROM changed
       ON CONFLICT ("cart_id", "dish_id") DO UPDATE SET "quantity" = EXCLUDED."quantity", "added_by" = EXCLUDED."added_by"

@@ -87,6 +87,15 @@ describe('checkDishGuardrails', () => {
     value.replaceCart = false; value.cart.restaurantId = 'R001'; expect(checkDishGuardrails(value).allowed).toBe(true);
   });
 
+  it('blocks restaurant cities that differ from the delivery city, even on replacement', () => {
+    const matching = { ...input(), userCity: 'Bengaluru', restaurantCity: 'bEnGaLuRu' };
+    expect(checkDishGuardrails(matching).allowed).toBe(true);
+    for (const restaurantCity of ['Pune', undefined]) {
+      expect(checkDishGuardrails({ ...matching, restaurantCity, replaceCart: true }))
+        .toMatchObject({ allowed: false, reasonCode: 'CITY_MISMATCH' });
+    }
+  });
+
   it('uses the profile budget by default and explicit caps including zero', () => {
     const value = input(); value.cart.currentTotal = 450;
     expect(blocked(value, 'BUDGET_EXCEEDED')).toMatchObject({ details: { projectedTotal: 550, cap: 500, shortfall: 50 } });
@@ -103,12 +112,12 @@ describe('checkDishGuardrails', () => {
     value.quantity = 1; expect(checkDishGuardrails(value).allowed).toBe(true);
   });
 
-  it('checks ETA when both the cap and estimate are available', () => {
+  it('enforces an ETA limit and refuses when the estimate is unavailable', () => {
     const value = input(); value.constraints.maxEtaMinutes = 30; value.etaMinutes = 31;
     blocked(value, 'ETA_EXCEEDED');
     value.etaMinutes = 30; expect(checkDishGuardrails(value).allowed).toBe(true);
-    value.etaMinutes = null; expect(checkDishGuardrails(value).allowed).toBe(true);
-    delete value.etaMinutes; expect(checkDishGuardrails(value).allowed).toBe(true);
+    value.etaMinutes = null; blocked(value, 'ETA_EXCEEDED');
+    delete value.etaMinutes; blocked(value, 'ETA_EXCEEDED');
     value.etaMinutes = 50; value.constraints.maxEtaMinutes = null; expect(checkDishGuardrails(value).allowed).toBe(true);
     value.constraints.maxEtaMinutes = 0; blocked(value, 'ETA_EXCEEDED');
   });
@@ -170,6 +179,12 @@ describe('data helpers', () => {
     const raw = [' Groundnut ', 'groundnuts', 'peanuts', 'peanut', 'MILK', 'lactose', 'dairy', 'tree nuts', 'nuts', 'tree_nut', 'wheat', 'gluten', 'eggs', 'egg', 'soya', 'soy', ' Sesame '];
     expect(normalizeAllergens(raw)).toEqual(['peanut', 'dairy', 'tree_nut', 'gluten', 'egg', 'soy', 'sesame']);
     expect(raw[0]).toBe(' Groundnut '); expect(normalizeAllergens([])).toEqual([]);
+  });
+  it('expands broad terms and normalizes mixed separators idempotently', () => {
+    const normalized = normalizeAllergens([' TREE__ - NUT ', '  NUTS  ', 'Cashews', 'PRAWN', 'Maida', 'PEANUT---BUTTER', 'Ghee', 'TOFU', 'eggs']);
+    expect(normalized).toEqual(['tree_nut', 'peanut', 'shellfish', 'gluten', 'dairy', 'soy', 'egg']);
+    expect(normalizeAllergens(normalized)).toEqual(normalized);
+    expect(normalizeAllergens(['nuts'])).toEqual(['peanut', 'tree_nut']);
   });
   it('strips control and formatting characters, collapses whitespace, and truncates', () => {
     expect(sanitizeCatalogText('  Paneer\u0000\t\n  Tikka\u007f\u202e  ')).toBe('Paneer Tikka');

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
 import { profiles } from '@/db/schema';
-import { normalizeAllergens } from '@/db/seed';
+import { normalizeAllergens } from '@/domain/guardrails';
 
 export const cityCentres = {
   Bengaluru: { lat: 12.9716, lng: 77.5946 },

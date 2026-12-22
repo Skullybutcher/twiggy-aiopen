@@ -4,7 +4,7 @@ import { loadEnvFile } from 'node:process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq, inArray } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { confirmations, carts, dishes, orders, profiles, users, orderItems, orderEvents } from '@/db/schema';
+import { confirmations, carts, dishes, orders, profiles, restaurants, users, orderItems, orderEvents } from '@/db/schema';
 import { signup } from '@/services/auth';
 import { clearCart, setCartItem, viewCart } from '@/services/cart';
 import { createApiToken } from '@/services/tokens';
@@ -48,11 +48,20 @@ describe('confirmation protocol with Neon', () => {
   }, 30000);
 
   it('hashes canonical snapshots deterministically without mutating input', () => {
-    const snapshot = { userId: 'u', restaurantId: 'R001', cartVersion: 1, address: 'Address', budgetCap: 500, total: 300, items: [{ dishId: 'D0002', quantity: 1, unitPrice: 200 }, { dishId: 'D0001', quantity: 1, unitPrice: 100 }] };
+    const profile = { diet: 'veg', allergens: ['soy', 'egg'], lat: 13.04221, lng: 77.61355, defaultBudget: 600, city: 'Bengaluru', address: null };
+    const snapshot = { userId: 'u', restaurantId: 'R001', cartVersion: 1, address: 'Address', budgetCap: 500, total: 300, profile,
+      excludedAllergens: ['soy', 'dairy'], maxEtaMinutes: 30,
+      items: [{ dishId: 'D0002', quantity: 1, unitPrice: 200 }, { dishId: 'D0001', quantity: 1, unitPrice: 100 }] };
     const before = structuredClone(snapshot);
-    expect(hashOrderSnapshot(snapshot)).toBe(hashOrderSnapshot({ ...snapshot, items: [...snapshot.items].reverse() }));
+    expect(hashOrderSnapshot(snapshot)).toBe(hashOrderSnapshot({
+      ...snapshot, items: [...snapshot.items].reverse(), excludedAllergens: [...snapshot.excludedAllergens].reverse(),
+      profile: { ...profile, allergens: [...profile.allergens].reverse() },
+    }));
     expect(hashOrderSnapshot(snapshot)).toMatch(/^[a-f0-9]{64}$/);
-    for (const changed of [{ ...snapshot, address: 'Other' }, { ...snapshot, cartVersion: 2 }, { ...snapshot, total: 301 }]) expect(hashOrderSnapshot(changed)).not.toBe(hashOrderSnapshot(snapshot));
+    for (const changed of [{ ...snapshot, address: 'Other' }, { ...snapshot, cartVersion: 2 }, { ...snapshot, total: 301 },
+      { ...snapshot, maxEtaMinutes: 29 }, { ...snapshot, excludedAllergens: ['soy'] },
+      { ...snapshot, profile: { ...profile, defaultBudget: 700 } },
+    ]) expect(hashOrderSnapshot(changed)).not.toBe(hashOrderSnapshot(snapshot));
     expect(snapshot).toEqual(before);
   });
   it('requires authentication and rejects empty carts without confirmations', async () => {
@@ -124,14 +133,57 @@ describe('confirmation protocol with Neon', () => {
     const [unused] = await getDb().select().from(confirmations).where(eq(confirmations.id, preview.confirmationId)); expect(unused.usedAt).toBeNull();
     expect((await placeOrder(a.user.id, { confirmationId: preview.confirmationId, highValueAck: true }, now)).total).toBe(2401);
   }, 30000);
-  it('rechecks changed profile allergens and saved ETA limits', async () => {
-    await prepare(); const preview = await previewOrder(a.user.id, { maxEtaMinutes: 20 }, now);
-    await getDb().update(profiles).set({ allergens: ['wheat'] }).where(eq(profiles.userId, a.user.id));
-    await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).rejects.toMatchObject({ reasonCode: 'ALLERGEN_CONFLICT' });
-    await getDb().update(profiles).set({ allergens: [], lat: 19.076, lng: 72.8777 }).where(eq(profiles.userId, a.user.id));
-    await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).rejects.toMatchObject({ reasonCode: 'ETA_EXCEEDED' });
+  it.each([
+    { defaultBudget: 4500 }, { diet: 'jain' }, { allergens: ['wheat'] }, { city: 'Mumbai' },
+    { lat: 13.2 }, { lng: 77.9 },
+  ])('stales the confirmation without consuming it when the profile changes: %j', async (change) => {
+    await prepare();
+    const preview = await previewOrder(a.user.id, {}, now);
+    await getDb().update(profiles).set(change).where(eq(profiles.userId, a.user.id));
+    await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).rejects.toMatchObject({ reasonCode: 'CONFIRMATION_STALE' });
     const [row] = await getDb().select().from(confirmations).where(eq(confirmations.id, preview.confirmationId)); expect(row.usedAt).toBeNull();
   }, 30000);
+  it('enforces saved cart allergens, ETA and restaurant city at both checkout stages', async () => {
+    await prepare();
+    const db = getDb();
+    const id = `checkout-${randomUUID()}`;
+    const [source] = await db.select().from(restaurants).where(eq(restaurants.id, 'R001'));
+    const [dish] = await db.select().from(dishes).where(eq(dishes.id, 'D0003'));
+    await db.batch([
+      db.insert(restaurants).values({ ...source, id }),
+      db.insert(dishes).values({ ...dish, id, restaurantId: id }),
+    ]);
+    try {
+      await setCartItem(a.user.id, { dishId: id, quantity: 1, replaceCart: true, extraAllergens: ['peanut'], maxEtaMinutes: 30, maxTotal: 6000 }, now);
+      const preview = await previewOrder(a.user.id, { maxEtaMinutes: 60 }, now);
+      expect(preview.safetyReceipt).toMatchObject({
+        allergensChecked: expect.arrayContaining(['peanut']),
+        warnings: ['Cart budget cap (₹6000) is above your profile default (₹5000).'],
+      });
+      const attempts = () => [
+        previewOrder(a.user.id, { maxEtaMinutes: 60 }, now),
+        placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now),
+      ];
+      await db.update(dishes).set({ prepMinutes: 31 }).where(eq(dishes.id, id));
+      await Promise.all(attempts().map((attempt) => expect(attempt).rejects.toMatchObject({ reasonCode: 'ETA_EXCEEDED' })));
+      await db.update(dishes).set({ prepMinutes: dish.prepMinutes, allergens: ['groundnut'] }).where(eq(dishes.id, id));
+      await Promise.all(attempts().map((attempt) => expect(attempt).rejects.toMatchObject({ reasonCode: 'ALLERGEN_CONFLICT' })));
+      await db.update(dishes).set({ allergens: dish.allergens }).where(eq(dishes.id, id));
+      await db.update(restaurants).set({ city: 'Mumbai' }).where(eq(restaurants.id, id));
+      await Promise.all(attempts().map((attempt) => expect(attempt).rejects.toMatchObject({ reasonCode: 'CITY_MISMATCH' })));
+      const [unconsumed] = await db.select().from(confirmations).where(eq(confirmations.id, preview.confirmationId));
+      expect(unconsumed.usedAt).toBeNull();
+      await db.update(restaurants).set({ city: source.city }).where(eq(restaurants.id, id));
+      await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).resolves.toMatchObject({ status: 'PLACED' });
+      expect(await viewCart(a.user.id, now)).toMatchObject({
+        items: [], excludedAllergens: [], maxEtaMinutes: null, budgetCap: null,
+      });
+    } finally {
+      await clearCart(a.user.id);
+      await db.delete(orders).where(eq(orders.restaurantId, id));
+      await db.delete(restaurants).where(eq(restaurants.id, id));
+    }
+  }, 60000);
   it('rechecks opening hours and creates no confirmation on a guardrail failure', async () => {
     await prepare();
     const before = await getDb().select().from(confirmations).where(eq(confirmations.userId, a.user.id));
@@ -152,12 +204,9 @@ describe('confirmation protocol with Neon', () => {
     const crossOrigin = request('/preview', {}); crossOrigin.headers.set('origin', 'https://external.example');
     expect((await previewRoute(crossOrigin)).status).toBe(403);
   }, 30000);
-  it('rechecks changed diet and rejects over-budget previews without consuming them', async () => {
+  it('rejects over-budget previews without consuming existing confirmations', async () => {
     await prepare(); await setCartItem(a.user.id, { dishId: 'D0001', quantity: 1 }, now);
     const preview = await previewOrder(a.user.id, {}, now);
-    await getDb().update(profiles).set({ diet: 'jain' }).where(eq(profiles.userId, a.user.id));
-    await expect(placeOrder(a.user.id, { confirmationId: preview.confirmationId }, now)).rejects.toMatchObject({ reasonCode: 'DIET_CONFLICT' });
-    await getDb().update(profiles).set({ diet: 'veg' }).where(eq(profiles.userId, a.user.id));
     const [cart] = await getDb().select().from(carts).where(eq(carts.userId, a.user.id));
     await getDb().update(carts).set({ budgetCap: 100 }).where(eq(carts.id, cart.id));
     await expect(previewOrder(a.user.id, {}, now)).rejects.toMatchObject({ reasonCode: 'BUDGET_EXCEEDED' });

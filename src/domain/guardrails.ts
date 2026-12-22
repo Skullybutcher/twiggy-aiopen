@@ -2,10 +2,12 @@ export type Diet = 'veg' | 'jain' | 'eggetarian' | 'nonveg';
 export type GuardrailReasonCode =
   | 'RESTAURANT_CLOSED' | 'CART_CONFLICT' | 'UNVERIFIED_DISH'
   | 'ALLERGEN_CONFLICT' | 'DIET_CONFLICT' | 'BUDGET_EXCEEDED'
-  | 'ETA_EXCEEDED' | 'HIGH_VALUE_CONFIRM_REQUIRED';
+  | 'ETA_EXCEEDED' | 'HIGH_VALUE_CONFIRM_REQUIRED' | 'CITY_MISMATCH';
 
 export interface DishGuardrailsInput {
   user: { diet: Diet; allergens: string[]; defaultBudget: number };
+  userCity?: string | null;
+  restaurantCity?: string | null;
   constraints: {
     extraAllergens?: string[];
     budgetCap?: number | null;
@@ -32,17 +34,44 @@ export type GuardrailResult =
   | { allowed: true; warnings: string[]; requiresHighValueAck: boolean }
   | { allowed: false; reasonCode: GuardrailReasonCode; message: string; details?: Record<string, unknown> };
 
-const allergenSynonyms = new Map([
-  ['groundnut', 'peanut'], ['groundnuts', 'peanut'], ['peanuts', 'peanut'],
-  ['milk', 'dairy'], ['lactose', 'dairy'], ['tree nuts', 'tree_nut'], ['nuts', 'tree_nut'],
-  ['wheat', 'gluten'], ['eggs', 'egg'], ['soya', 'soy'],
-]);
+const allergenAliases = {
+  dairy: ['milk', 'lactose', 'paneer', 'butter', 'ghee', 'cheese', 'cream'],
+  egg: ['eggs'],
+  gluten: ['wheat', 'maida'],
+  peanut: ['peanuts', 'groundnut', 'groundnuts', 'peanut butter', 'moongphali'],
+  shellfish: ['seafood', 'prawn', 'prawns', 'shrimp', 'crab', 'lobster'],
+  soy: ['soya', 'soybean', 'tofu'],
+  tree_nut: ['tree nuts', 'cashew', 'cashews', 'almond', 'almonds', 'walnut', 'walnuts', 'pistachio', 'hazelnut', 'pecan'],
+} as const;
+
+function allergenKey(value: string): string {
+  return value.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+}
+
+const allergenVocabulary = new Map<string, readonly string[]>();
+for (const [canonical, aliases] of Object.entries(allergenAliases)) {
+  for (const label of [canonical, ...aliases]) allergenVocabulary.set(allergenKey(label), [canonical]);
+}
+allergenVocabulary.set('nut', ['peanut', 'tree_nut']);
+allergenVocabulary.set('nuts', ['peanut', 'tree_nut']);
 
 export function normalizeAllergens(raw: readonly string[]): string[] {
-  return [...new Set(raw.map((value) => {
-    const normalized = value.trim().toLowerCase();
-    return allergenSynonyms.get(normalized) ?? normalized;
+  return [...new Set(raw.flatMap((value) => {
+    const key = allergenKey(value);
+    // Preserve unknown terms so the guardrail can distinguish them from no restrictions.
+    return allergenVocabulary.get(key) ?? [key];
   }))];
+}
+
+export function tightenEtaLimit(current?: number | null, incoming?: number | null): number | null {
+  if (current == null) return incoming ?? null;
+  return incoming == null ? current : Math.min(current, incoming);
+}
+
+export function budgetCapWarning(cap: number | null | undefined, defaultBudget: number): string | null {
+  return cap != null && cap > defaultBudget
+    ? `Cart budget cap (₹${cap}) is above your profile default (₹${defaultBudget}).`
+    : null;
 }
 
 function refuse(reasonCode: GuardrailReasonCode, message: string, details?: Record<string, unknown>): GuardrailResult {
@@ -75,11 +104,18 @@ export function checkDishGuardrails(input: DishGuardrailsInput): GuardrailResult
   if (input.restaurantOpen !== true) {
     return refuse('RESTAURANT_CLOSED', 'This restaurant is closed.');
   }
+  const userCity = input.userCity?.trim().toLowerCase();
+  if (userCity && userCity !== input.restaurantCity?.trim().toLowerCase()) {
+    return refuse('CITY_MISMATCH', 'This restaurant is outside your delivery city.');
+  }
   if (cart.restaurantId !== null && cart.restaurantId !== dish.restaurantId && input.replaceCart !== true) {
     return refuse('CART_CONFLICT', 'Confirm replacing the cart before selecting another restaurant.');
   }
 
   const restrictions = normalizeAllergens([...user.allergens, ...(constraints.extraAllergens ?? [])]);
+  if (restrictions.some((allergen) => !Object.hasOwn(allergenAliases, allergen))) {
+    return refuse('UNVERIFIED_DISH', 'The catalog cannot verify one or more of your allergen restrictions.');
+  }
   if ((dish.allergens == null && restrictions.length > 0) ||
       (dish.vegType == null && user.diet !== 'nonveg') ||
       (user.diet === 'jain' && dish.jainFriendly == null)) {
@@ -115,8 +151,9 @@ export function checkDishGuardrails(input: DishGuardrailsInput): GuardrailResult
 
   requireMinutes(constraints.maxEtaMinutes, 'ETA cap');
   requireMinutes(input.etaMinutes, 'ETA');
-  if (constraints.maxEtaMinutes != null && input.etaMinutes != null && input.etaMinutes > constraints.maxEtaMinutes) {
-    return refuse('ETA_EXCEEDED', 'This dish exceeds your delivery time limit.');
+  if (constraints.maxEtaMinutes != null) {
+    if (input.etaMinutes == null) return refuse('ETA_EXCEEDED', 'The delivery time limit cannot be verified without an estimate.');
+    if (input.etaMinutes > constraints.maxEtaMinutes) return refuse('ETA_EXCEEDED', 'This dish exceeds your delivery time limit.');
   }
   const requiresHighValueAck = projectedTotal > 2000 && constraints.highValueAcknowledged !== true;
   if (requiresHighValueAck && input.enforceHighValueAck === true) {

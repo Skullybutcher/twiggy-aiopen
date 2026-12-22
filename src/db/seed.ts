@@ -8,19 +8,9 @@ import { drizzle } from 'drizzle-orm/neon-http';
 import { z } from 'zod';
 import type * as Schema from './schema';
 
-const synonyms = new Map([
-  ['groundnut', 'peanut'], ['groundnuts', 'peanut'], ['peanuts', 'peanut'],
-  ['tree nuts', 'tree_nut'], ['nuts', 'tree_nut'],
-  ['milk', 'dairy'], ['lactose', 'dairy'], ['wheat', 'gluten'],
-  ['eggs', 'egg'], ['soya', 'soy'],
-]);
-
-export function normalizeAllergens(raw: string[]): string[] {
-  return [...new Set(raw.map((value) => {
-    const normalized = value.trim().toLowerCase();
-    return synonyms.get(normalized) ?? normalized;
-  }))];
-}
+// The standalone Node seed command needs a file URL with the TypeScript extension.
+const { normalizeAllergens } = await import(new URL('../domain/guardrails.ts', import.meta.url).href) as typeof import('../domain/guardrails');
+export { normalizeAllergens };
 
 const restaurantSchema = z.object({
   id: z.string().regex(/^R\d{3}$/),
