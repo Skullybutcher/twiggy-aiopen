@@ -196,6 +196,7 @@ export function registerTools(server: McpServer): void {
     inputSchema: z.strictObject({
       query: searchFilters.shape.q, cuisine: searchFilters.shape.cuisine, veg_only: searchFilters.shape.veg,
       max_price: searchFilters.shape.maxPrice, min_rating: searchFilters.shape.minRating,
+      min_spice: searchFilters.shape.minSpice, max_spice: searchFilters.shape.maxSpice,
       max_eta_minutes: searchFilters.shape.maxEta, exclude_allergens: excludedAllergens,
       limit: z.number().int().min(1).max(20).default(5),
     }),
@@ -210,6 +211,7 @@ export function registerTools(server: McpServer): void {
     const result = await searchRestaurants(userId, {
       q: args.query, cuisine: args.cuisine, veg: args.veg_only, maxPrice: args.max_price,
       minRating: args.min_rating, maxEta: args.max_eta_minutes, excludeAllergens: args.exclude_allergens, limit: args.limit,
+      minSpice: args.min_spice, maxSpice: args.max_spice,
     });
     return {
       ...result,
@@ -239,11 +241,13 @@ export function registerTools(server: McpServer): void {
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
+      max_eta_minutes: cartItemInput.shape.maxEtaMinutes,
       exclude_allergens: excludedAllergens,
     }),
     outputSchema: cartOutput,
   }, ({ userId }, args) => setCartItem(userId, {
     dishId: args.dish_id, quantity: args.quantity, maxTotal: args.max_total,
+    maxEtaMinutes: args.max_eta_minutes,
     replaceCart: args.replace_cart, extraAllergens: args.exclude_allergens,
   }));
 
@@ -260,18 +264,23 @@ export function registerTools(server: McpServer): void {
       confirmation_id: z.uuid(), expires_at: z.iso.datetime(), restaurant, items: z.array(item),
       total: rupees, eta_minutes: minutes, address: z.string(),
       safety_receipt: z.object({
-        dietChecked: dietInput, allergensChecked: z.array(z.string()), budgetCap: rupees,
-        total: rupees, restaurantOpen: z.boolean(), disclaimer: z.string(),
+        diet_checked: dietInput, allergens_checked: z.array(z.string()), budget_cap: rupees,
+        total: rupees, restaurant_open: z.boolean(), warnings: z.array(z.string()), disclaimer: z.string(),
       }),
       requires_high_value_ack: z.boolean(),
     }),
   }, async ({ userId }, args) => {
     const preview = await previewOrder(userId, { address: args.address, maxEtaMinutes: args.max_eta_minutes });
+    const receipt = preview.safetyReceipt;
     return {
       confirmation_id: preview.confirmationId, expires_at: preview.expiresAt.toISOString(),
       restaurant: preview.restaurant, items: preview.items, total: preview.total,
       eta_minutes: preview.etaMinutes, address: preview.address,
-      safety_receipt: { ...preview.safetyReceipt, dietChecked: dietInput.parse(preview.safetyReceipt.dietChecked) },
+      safety_receipt: {
+        diet_checked: dietInput.parse(receipt.dietChecked), allergens_checked: receipt.allergensChecked,
+        budget_cap: receipt.budgetCap, total: receipt.total, restaurant_open: receipt.restaurantOpen,
+        warnings: receipt.warnings, disclaimer: receipt.disclaimer,
+      },
       requires_high_value_ack: preview.requiresHighValueAck,
     };
   });
@@ -282,6 +291,7 @@ export function registerTools(server: McpServer): void {
     outputSchema: z.object({
       order_id: z.uuid(), status: orderStatus, total: rupees, promised_eta: minutes,
       address: z.string(), placed_at: z.iso.datetime(),
+      already_placed: z.boolean(),
     }),
   }, async (auth, args) => {
     const order = await placeOrder(auth.userId, {
@@ -290,6 +300,7 @@ export function registerTools(server: McpServer): void {
     return {
       order_id: order.orderId, status: order.status, total: order.total, promised_eta: order.promisedEta,
       address: order.address, placed_at: order.placedAt.toISOString(),
+      already_placed: order.idempotent,
     };
   });
 

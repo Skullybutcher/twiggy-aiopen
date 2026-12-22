@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq, inArray } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { apiTokens, profiles, users } from '@/db/schema';
-import { signup } from '@/services/auth';
+import { AuthUnauthorizedError, login, signup } from '@/services/auth';
 import { authenticateBearerToken, createApiToken } from '@/services/tokens';
 import { GET, PATCH } from '@/app/api/profile/route';
 import { POST as evalToken } from '@/app/api/eval/token/route';
@@ -110,7 +110,7 @@ describe('profile and eval tokens with Neon', () => {
   it('provisions isolated eval users for all four diets with exact contract and centres', async () => {
     const diets = ['veg', 'jain', 'eggetarian', 'nonveg'] as const;
     const cities = [
-      { input: 'bengaluru', name: 'Bengaluru', lat: 12.9716, lng: 77.5946 },
+      { input: 'Bangalore', name: 'Bengaluru', lat: 12.9716, lng: 77.5946 },
       { input: 'mumbai', name: 'Mumbai', lat: 19.076, lng: 72.8777 },
       { input: 'delhi', name: 'Delhi', lat: 28.6139, lng: 77.209 },
       { input: 'hyderabad', name: 'Hyderabad', lat: 17.385, lng: 78.4867 },
@@ -133,13 +133,20 @@ describe('profile and eval tokens with Neon', () => {
       const [user] = await getDb().select().from(users).where(eq(users.id, stored.userId!));
       expect(user.isEval).toBe(true);
       expect(user.email).toMatch(/^eval_[a-f0-9-]+@twiggy\.local$/);
-      expect(user.passwordHash.startsWith('$2')).toBe(true);
+      expect(user.passwordHash).toBe('!eval_no_password');
+      if (index === 0) await expect(login(user.email, '!eval_no_password')).rejects.toBeInstanceOf(AuthUnauthorizedError);
       const [profile] = await getDb().select().from(profiles).where(eq(profiles.userId, user.id));
       expect(profile).toMatchObject({ userId: user.id, diet, allergens: ['peanut'], city: city.name, address: `${city.name} City Centre`, lat: city.lat, lng: city.lng, defaultBudget: 500 });
       expect(await authenticateBearerToken(bearer(body.token))).toEqual({ userId: user.id, tokenId: stored.id, spendLimit: null });
     }
     expect(new Set(evalIds).size).toBe(6);
   }, 60000);
+
+  it('accepts the Bangalore alias in a profile update', async () => {
+    const response = await PATCH(profileRequest('PATCH', a.sessionToken, { city: ' bAnGaLoRe ' }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ city: 'Bengaluru', lat: 12.9716, lng: 77.5946 });
+  }, 30000);
 
   it('returns 404 for missing profiles', async () => {
     await getDb().delete(profiles).where(eq(profiles.userId, b.user.id));

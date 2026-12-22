@@ -1,5 +1,4 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { hash } from 'bcryptjs';
 import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
@@ -81,9 +80,8 @@ export const evalTokenInput = z.strictObject({
 export async function provisionEvalUser(input: unknown): Promise<{ token: string }> {
   const parsed = evalTokenInput.parse(input);
   const userId = randomUUID();
-  const randomPassword = randomBytes(32).toString('hex');
-  // Match the password format used by the auth service; no usable password is returned.
-  const passwordHash = await hash(createHash('sha256').update(randomPassword).digest('base64'), 12);
+  // bcrypt rejects this sentinel for every password. Eval users authenticate with their bearer token.
+  const passwordHash = '!eval_no_password';
   const token = newApiToken(userId, { label: 'eval', expiresAt: new Date(Date.now() + 90 * 86400000) });
   const db = getDb();
   await db.batch([

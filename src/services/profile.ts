@@ -14,8 +14,10 @@ export const cityCentres = {
 } as const;
 
 export const cityInput = z.string().trim().transform((value, context) => {
+  const normalized = value.toLowerCase();
+  if (normalized === 'bangalore') return 'Bengaluru';
   const city = (Object.keys(cityCentres) as (keyof typeof cityCentres)[])
-    .find((name) => name.toLowerCase() === value.toLowerCase());
+    .find((name) => name.toLowerCase() === normalized);
   if (!city) {
     context.addIssue({ code: 'custom', message: 'Unsupported city' });
     return z.NEVER;

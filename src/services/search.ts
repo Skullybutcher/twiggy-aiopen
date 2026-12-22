@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z, ZodError } from 'zod';
 import { getDb } from '@/db';
 import { dishes, restaurants } from '@/db/schema';
@@ -11,6 +11,7 @@ import { cityCentres, cityInput, dietInput, getProfile, ProfileNotFoundError } f
 import { authenticateBearerToken } from '@/services/tokens';
 
 const positiveInteger = z.number().int().positive();
+const searchSpice = z.number().int().min(1).max(5).optional();
 const extraAllergens = z.array(z.string().trim().min(1)).transform(normalizeAllergens).optional();
 export const searchFilters = z.strictObject({
   q: z.string().trim().min(1).max(120).optional(),
@@ -19,9 +20,13 @@ export const searchFilters = z.strictObject({
   maxPrice: positiveInteger.optional(),
   minRating: z.number().min(0).max(5).optional(),
   maxEta: positiveInteger.optional(),
+  minSpice: searchSpice,
+  maxSpice: searchSpice,
   excludeAllergens: extraAllergens,
   limit: z.number().int().min(1).max(50).default(20),
   cursor: z.string().regex(/^R\d{3}$/).optional(),
+}).refine(({ minSpice, maxSpice }) => minSpice === undefined || maxSpice === undefined || minSpice <= maxSpice, {
+  path: ['maxSpice'], message: 'Maximum spice must be at least the minimum',
 });
 export const menuFilters = z.strictObject({
   maxPrice: positiveInteger.optional(),
@@ -60,7 +65,7 @@ function parseQuery(params: URLSearchParams, allowed: readonly string[]): Record
       if (key === 'veg') {
         if (value !== 'true' && value !== 'false') throw new CatalogQueryError();
         result[key] = value === 'true';
-      } else if (['maxPrice', 'minRating', 'maxEta', 'limit', 'maxSpice'].includes(key)) {
+      } else if (['maxPrice', 'minRating', 'maxEta', 'limit', 'minSpice', 'maxSpice'].includes(key)) {
         result[key] = value.trim() === '' ? NaN : Number(value);
       } else result[key] = value;
     }
@@ -138,7 +143,6 @@ export async function searchRestaurants(userId: string, filters: unknown = {}, n
     profile.city ? sql`lower(${restaurants.city}) = ${profile.city.toLowerCase()}` : undefined,
     parsed.cuisine ? sql`lower(${restaurants.cuisine}) = ${parsed.cuisine.toLowerCase()}` : undefined,
     parsed.minRating !== undefined ? sql`${restaurants.rating} >= ${parsed.minRating}` : undefined,
-    parsed.cursor ? gt(restaurants.id, parsed.cursor) : undefined,
   )).orderBy(asc(restaurants.id));
   const rows = candidates.length ? await db.select().from(dishes)
     .where(inArray(dishes.restaurantId, candidates.map((row) => row.id))).orderBy(asc(dishes.id)) : [];
@@ -148,7 +152,10 @@ export async function searchRestaurants(userId: string, filters: unknown = {}, n
     group.push(dish); grouped.set(dish.restaurantId, group);
   }
   const excludedCounts = emptyCounts();
-  const q = parsed.q?.toLowerCase();
+  // A standalone "spicy" asks for heat. Remaining terms still match names or cuisine.
+  const queryWords = parsed.q?.toLowerCase().split(/\s+/) ?? [];
+  const minSpice = parsed.minSpice ?? (queryWords.includes('spicy') ? 4 : undefined);
+  const q = queryWords.filter((word) => word !== 'spicy').join(' ');
   const matches = candidates.flatMap((restaurant) => {
     const output = restaurantOutput(restaurant, now);
     const restaurantMatchesQuery = !q || output.name.toLowerCase().includes(q) || output.cuisine.toLowerCase().includes(q);
@@ -161,21 +168,33 @@ export async function searchRestaurants(userId: string, filters: unknown = {}, n
       if (parsed.veg === true && dish.vegType !== 'veg') { counts.diet++; continue; }
       if (parsed.maxPrice !== undefined && dish.price > parsed.maxPrice) { counts.price++; continue; }
       if (parsed.maxEta !== undefined && (dish.etaMinutes === null || dish.etaMinutes > parsed.maxEta)) { counts.eta++; continue; }
+      if (minSpice !== undefined && dish.spiceLevel < minSpice) continue;
+      if (parsed.maxSpice !== undefined && dish.spiceLevel > parsed.maxSpice) continue;
       if (!restaurantMatchesQuery && q && !dish.name.toLowerCase().includes(q)) continue;
       matchingDishes.push(dish);
     }
     for (const key of Object.keys(counts) as (keyof ExcludedCounts)[]) excludedCounts[key] += counts[key];
     if (!matchingDishes.length) return [];
+    matchingDishes.sort((a, b) =>
+      (parsed.minSpice === undefined ? 0 : b.spiceLevel - a.spiceLevel) ||
+      b.rating - a.rating || a.price - b.price || a.id.localeCompare(b.id));
     const estimates = matchingDishes.map((dish) => dish.etaMinutes).filter((value): value is number => value !== null);
     return [{ ...output, etaMinutes: estimates.length ? Math.min(...estimates) : null, matchingDishes, excludedCounts: counts }];
   });
-  const page = matches.slice(0, parsed.limit);
+  matches.sort((a, b) =>
+    Number(b.open) - Number(a.open) || b.rating - a.rating ||
+    (a.etaMinutes ?? Number.MAX_SAFE_INTEGER) - (b.etaMinutes ?? Number.MAX_SAFE_INTEGER) ||
+    a.id.localeCompare(b.id));
+  // Resolve the existing ID cursor in the sorted results for the same filters.
+  const anchor = parsed.cursor ? matches.findIndex((restaurant) => restaurant.id === parsed.cursor) : -1;
+  if (parsed.cursor && anchor < 0) throw new CatalogQueryError();
+  const end = anchor + 1 + parsed.limit;
+  const page = matches.slice(anchor + 1, end);
   return {
     restaurants: page,
-    // Aggregate exclusions cover candidate restaurants after the cursor;
-    // per-restaurant counts describe each individual result.
+    // Aggregate exclusions describe the full query, independent of the page.
     excludedCounts,
-    nextCursor: matches.length > parsed.limit ? page[page.length - 1].id : null,
+    nextCursor: matches.length > end ? page[page.length - 1].id : null,
   };
 }
 

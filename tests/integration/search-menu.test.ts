@@ -168,6 +168,40 @@ describe('search and menu with seeded Neon data', () => {
     expect(search.restaurants.find((row) => row.id === closed.id)?.open).toBe(false);
   }, 30000);
 
+  it('filters spice levels and ranks open restaurants before closed ones', async () => {
+    const { restaurants } = await searchRestaurants(account.user.id, { minSpice: 4, limit: 50 }, now);
+    expect(restaurants.some((row) => row.open)).toBe(true);
+    expect(restaurants.some((row) => !row.open)).toBe(true);
+    const rank = (eta: number | null) => eta ?? Infinity;
+    const sorted = [...restaurants].sort((a, b) =>
+      Number(b.open) - Number(a.open) || b.rating - a.rating ||
+      rank(a.etaMinutes) - rank(b.etaMinutes) || a.id.localeCompare(b.id));
+    expect(restaurants).toEqual(sorted);
+    for (const row of restaurants) {
+      expect(row.matchingDishes.every((dish) => dish.spiceLevel >= 4)).toBe(true);
+      expect(row.matchingDishes).toEqual([...row.matchingDishes].sort((a, b) =>
+        b.spiceLevel - a.spiceLevel || b.rating - a.rating || a.price - b.price || a.id.localeCompare(b.id)));
+    }
+    const response = await searchRoute(request('/api/restaurants?minSpice=4&maxSpice=4'));
+    expect(response.status).toBe(200);
+    const body: typeof restaurants = (await response.json()).restaurants;
+    expect(body.length).toBeGreaterThan(0);
+    expect(body.flatMap((row) => row.matchingDishes).every((dish) => dish.spiceLevel === 4)).toBe(true);
+  }, 30000);
+
+  it('recognizes spicy as a preference and sorts ordinary dish matches by rating and price', async () => {
+    const base = await searchRestaurants(account.user.id, { limit: 50 }, now);
+    for (const row of base.restaurants) {
+      expect(row.matchingDishes).toEqual([...row.matchingDishes].sort((a, b) =>
+        b.rating - a.rating || a.price - b.price || a.id.localeCompare(b.id)));
+    }
+    const spicy = await searchRestaurants(account.user.id, { q: 'Spicy', limit: 50 }, now);
+    expect(spicy.restaurants.length).toBeGreaterThan(0);
+    expect(spicy.restaurants.flatMap((row) => row.matchingDishes).every((dish) => dish.spiceLevel >= 4)).toBe(true);
+    const qualified = await searchRestaurants(account.user.id, { q: `spicy ${first.name}`, limit: 50 }, now);
+    expect(qualified.restaurants.some((row) => row.id === first.id)).toBe(true);
+  }, 30000);
+
   it('paginates qualified restaurants without duplicates or omissions', async () => {
     const all = await searchRestaurants(account.user.id, { limit: 50, maxPrice: 300 }, now);
     const firstPage = await searchRestaurants(account.user.id, { limit: 2, maxPrice: 300 }, now);
@@ -179,7 +213,8 @@ describe('search and menu with seeded Neon data', () => {
   }, 30000);
 
   it('rejects invalid filters, returns 404 for unknown restaurants, and handles missing location honestly', async () => {
-    for (const query of ['veg=no', 'limit=51', 'limit=0', 'maxPrice=-1', 'maxPrice=1.5', 'maxEta=NaN', 'minRating=6', 'maxPrice=', 'limit=2&limit=3']) {
+    for (const query of ['veg=no', 'limit=51', 'limit=0', 'maxPrice=-1', 'maxPrice=1.5', 'maxEta=NaN', 'minRating=6',
+      'maxPrice=', 'limit=2&limit=3', 'minSpice=0', 'maxSpice=6', 'maxSpice=1.5', 'minSpice=4&maxSpice=2']) {
       expect((await searchRoute(request(`/api/restaurants?${query}`))).status).toBe(400);
     }
     expect((await menuRequest('R001', '?maxSpice=6')).status).toBe(400);
