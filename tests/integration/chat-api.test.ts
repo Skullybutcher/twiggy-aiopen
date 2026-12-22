@@ -8,6 +8,7 @@ import * as mcpRoute from '@/app/mcp/route';
 import { getDb } from '@/db';
 import { auditLog, carts, confirmations, orders, profiles, users } from '@/db/schema';
 import { signup } from '@/services/auth';
+import { clearCart } from '@/services/cart';
 import { getOrCreateChatSession } from '@/services/chat-session';
 
 if (!process.env.DATABASE_URL) {
@@ -182,7 +183,8 @@ describe('Genie chat API with the offline provider and real MCP', () => {
   }, timeout);
 
   it('rechecks a new conversation allergen against an existing cart before preview', async () => {
-    const first = await turn(2, { message: 'add D0010, replace cart' });
+    await clearCart(accounts[2].user.id);
+    const first = await turn(2, { message: 'add D0010' });
     const sessionId = first.session.sessionId;
     expect(first.data('cart')).toMatchObject({ items: [{ dishId: 'D0010' }] });
     await turn(2, { sessionId, message: 'no peanuts' });

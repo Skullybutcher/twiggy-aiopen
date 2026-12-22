@@ -223,20 +223,32 @@ describe('guarded cart with Neon', () => {
     }
   }, 30000);
 
-  it('warns on an elevated cap and resets conversation limits when replacing or emptying the cart', async () => {
+  it('preserves items on same-restaurant replacement and carries safety limits across a switch', async () => {
     await clearCart(a.user.id);
-    await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30, maxTotal: 6000 }, now);
+    await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 120, maxTotal: 6000 }, now);
     expect((await viewCart(a.user.id, now)).warnings).toContain('Cart budget cap (₹6000) is above your profile default (₹5000).');
-    const replacement = await setCartItem(a.user.id, { dishId: safe.id, quantity: 2, replaceCart: true }, now);
-    expect(replacement).toMatchObject({ budgetCap: null, items: [{ dishId: safe.id, quantity: 2 }], warnings: [] });
-    const load = async () => (await getDb().select().from(carts).where(eq(carts.userId, a.user.id)))[0];
-    expect(await load()).toMatchObject({ excludedAllergens: [], maxEtaMinutes: null });
-    await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30 }, now);
-    await setCartItem(a.user.id, { dishId: safe.id, quantity: 0 }, now);
-    expect(await load()).toMatchObject({ excludedAllergens: [], maxEtaMinutes: null, budgetCap: null });
-  }, 30000);
+    const same = await setCartItem(a.user.id, { dishId: another.id, quantity: 2, replaceCart: true }, now);
+    expect(same).toMatchObject({ budgetCap: 6000, excludedAllergens: ['peanut'], maxEtaMinutes: 120 });
+    expect(same.items).toHaveLength(2);
+    expect(same.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ dishId: safe.id, quantity: 1 }),
+      expect.objectContaining({ dishId: another.id, quantity: 2 }),
+    ]));
+
+    const switched = await setCartItem(a.user.id, {
+      dishId: secondDish.id, quantity: 1, replaceCart: true, extraAllergens: ['shellfish'], maxEtaMinutes: 180,
+    }, now);
+    expect(switched).toMatchObject({
+      restaurant: { id: secondRestaurant.id }, budgetCap: null,
+      items: [{ dishId: secondDish.id, quantity: 1 }], excludedAllergens: ['peanut', 'shellfish'], maxEtaMinutes: 120,
+    });
+    expect(await viewCart(a.user.id, now)).toEqual(switched);
+    const empty = await setCartItem(a.user.id, { dishId: secondDish.id, quantity: 0 }, now);
+    expect(empty).toMatchObject({ items: [], excludedAllergens: [], maxEtaMinutes: null, budgetCap: null });
+  }, 60000);
 
   it('refuses an open cross-city restaurant before changing the cart', async () => {
+    await clearCart(a.user.id);
     const before = await viewCart(a.user.id, now);
     const city = restaurant.city === 'Mumbai' ? 'Bengaluru' : 'Mumbai';
     await getDb().update(profiles).set({ city }).where(eq(profiles.userId, a.user.id));

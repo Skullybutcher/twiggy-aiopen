@@ -33,6 +33,15 @@ describe('checkDishGuardrails', () => {
     }
   }
 
+  it('blocks egg dishes for egg-allergic eggetarians even when the allergen list is empty', () => {
+    const value = input();
+    value.user.diet = 'eggetarian';
+    value.user.allergens = ['egg'];
+    value.dish.vegType = 'egg';
+    value.dish.allergens = [];
+    blocked(value, 'ALLERGEN_CONFLICT');
+  });
+
   it('unions conversation allergens with profile allergens', () => {
     const value = input(); value.user.allergens = [' Groundnut '];
     value.constraints.extraAllergens = ['milk'];

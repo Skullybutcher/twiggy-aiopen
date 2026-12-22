@@ -8,6 +8,7 @@ import { getDb } from '@/db';
 import { chatMessages, chatSessions } from '@/db/schema';
 import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
 import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
+import { rateLimit } from '@/lib/rate-limit';
 import {
   clearPendingConfirmation, evaluateApprovalGate, getOrCreateChatSession, mergeSessionConstraints,
   NotFoundError, setPendingConfirmation,
@@ -328,6 +329,8 @@ export async function POST(request: Request): Promise<Response> {
     const user = await getSessionUser(request);
     if (!user) return jsonError('Unauthorized', 401);
     assertSameOrigin(request);
+    const limited = rateLimit('chat', user.userId);
+    if (limited) return limited;
     const input = turnInput.parse(await request.json());
     const claim = await claimTurn(user.userId, input);
     if ('conflict' in claim) return jsonError('This request ID belongs to another chat session.', 409);

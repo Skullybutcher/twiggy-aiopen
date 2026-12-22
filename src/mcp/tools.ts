@@ -37,8 +37,13 @@ const cartOutput = z.object({
   cartId: z.uuid().nullable(), version: z.number().int().nonnegative(),
   restaurant: catalogRestaurant.nullable(), items: z.array(item), total: rupees,
   budgetCap: rupees.nullable(), etaMinutes: minutes.nullable(),
+  excluded_allergens: z.array(z.string()), max_eta_minutes: minutes.nullable(),
   warnings: z.array(z.string()), requiresHighValueAck: z.boolean(),
 });
+
+function cartPayload({ excludedAllergens, maxEtaMinutes, ...cart }: Awaited<ReturnType<typeof viewCart>>) {
+  return { ...cart, excluded_allergens: excludedAllergens, max_eta_minutes: maxEtaMinutes };
+}
 
 const toolNames = [
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
@@ -245,17 +250,17 @@ export function registerTools(server: McpServer): void {
       exclude_allergens: excludedAllergens,
     }),
     outputSchema: cartOutput,
-  }, ({ userId }, args) => setCartItem(userId, {
+  }, async ({ userId }, args) => cartPayload(await setCartItem(userId, {
     dishId: args.dish_id, quantity: args.quantity, maxTotal: args.max_total,
     maxEtaMinutes: args.max_eta_minutes,
     replaceCart: args.replace_cart, extraAllergens: args.exclude_allergens,
-  }));
+  })));
 
   registerTool(server, 'view_cart', {
     description: 'View the user’s cart, total, delivery estimate, and safety warnings.',
     inputSchema: z.strictObject({}),
     outputSchema: cartOutput,
-  }, ({ userId }) => viewCart(userId));
+  }, async ({ userId }) => cartPayload(await viewCart(userId)));
 
   registerTool(server, 'preview_order', {
     description: 'Previews the current cart, re-verifies all guardrails, and returns a single-use confirmation_id valid for 10 minutes. Always show the preview and safety receipt to the user and get explicit approval before calling place_order.',

@@ -183,22 +183,23 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
     ]);
     const target = targets[0];
     if (!target) throw new DishNotFoundError();
-    const replacing = parsed.replaceCart === true;
-    const limits = cartLimits(replacing ? emptyLimits : state.cart ?? emptyLimits, parsed);
+    const currentRestaurantId = state.cart?.restaurantId ?? null;
+    const replacing = parsed.replaceCart === true && currentRestaurantId !== null && currentRestaurantId !== target.restaurant.id;
+    const currentLimits = state.cart ?? emptyLimits;
+    const limits = cartLimits(replacing ? { ...currentLimits, budgetCap: null } : currentLimits, parsed);
     const lines = [{ dish: target.dish, quantity: parsed.quantity }];
     if (!replacing) {
       for (const { dish, item } of state.entries) {
         if (dish.id !== target.dish.id) lines.push({ dish, quantity: item.quantity });
       }
     }
-    const restaurantId = replacing ? target.restaurant.id : state.cart?.restaurantId ?? null;
+    const restaurantId = replacing ? target.restaurant.id : currentRestaurantId;
     const { decisions } = checkCartItems(profile, target.restaurant, restaurantId, lines, limits);
     const blocked = decisions.find(({ result }) => !result.allowed)?.result;
     if (blocked && !blocked.allowed) throw new GuardrailError(blocked);
     const mutation = updateCartStatement(userId, state, target.restaurant.id, limits);
     // One parameterized SQL statement is atomic over Neon HTTP. Only the successful
     // version update can change items; losing requests reload and recheck guardrails.
-    // Keep the target out of the delete so a same-restaurant replacement can upsert it.
     const written = await getDb().execute(sql`
       WITH changed AS (${mutation}),
       removed AS (DELETE FROM ${cartItems} WHERE "cart_id" IN (SELECT "id" FROM changed) AND ${replacing} AND "dish_id" <> ${target.dish.id} RETURNING "id")

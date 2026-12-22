@@ -122,6 +122,7 @@ export function checkDishGuardrails(input: DishGuardrailsInput): GuardrailResult
     return refuse('UNVERIFIED_DISH', 'Required diet or allergen information is missing.');
   }
   const dishAllergens = new Set(normalizeAllergens(dish.allergens ?? []));
+  if (dish.vegType === 'egg') dishAllergens.add('egg');
   if (restrictions.some((allergen) => dishAllergens.has(allergen))) {
     return refuse('ALLERGEN_CONFLICT', 'This dish contains an allergen you need to avoid.');
   }

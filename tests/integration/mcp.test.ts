@@ -211,11 +211,12 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(first).toMatchObject({ total: mealPrice });
     const eta = z.number().int().positive().parse(first.etaMinutes);
     expect(await success(veg.token, 'add_to_cart', {
-      dish_id: dishId.safe, quantity: 2, max_eta_minutes: eta, max_total: 3100,
-    })).toMatchObject({ total: mealPrice * 2 });
+      dish_id: dishId.safe, quantity: 2, max_eta_minutes: eta, max_total: 3100, exclude_allergens: ['peanuts'],
+    })).toMatchObject({ total: mealPrice * 2, excluded_allergens: ['peanut'], max_eta_minutes: eta });
     await refusal(veg.token, 'add_to_cart', { dish_id: dishId.slow, quantity: 1 }, 'ETA_EXCEEDED');
     expect(await success(veg.token, 'view_cart')).toMatchObject({
       total: mealPrice * 2, items: [{ dishId: dishId.safe, quantity: 2 }],
+      excluded_allergens: ['peanut'], max_eta_minutes: eta,
     });
     const approved = await preview(veg.token);
     expect(approved).toMatchObject({
