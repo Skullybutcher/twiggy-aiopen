@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
@@ -329,7 +330,7 @@ export default function GenieChatClient() {
                     </span>}
                   </header>
                   {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} {...previewActions} />
-                    : message.content ? <p className={styles.messageText}>{message.content}</p>
+                    : message.content ? <p className={styles.messageText}>{message.role === 'assistant' ? message.content.split(/(Order [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi).map((part, index) => /^Order [0-9a-f-]{36}$/i.test(part) ? <Link key={index} href={`/orders/${part.slice(6)}`}>{part}</Link> : part) : message.content}</p>
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
                   <ToolTraceList trace={message.trace} live={live} />
                 </article>

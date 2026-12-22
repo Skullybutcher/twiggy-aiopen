@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
 import { cartItems, carts, confirmations, dishes, profiles, restaurants, orderEvents, orderItems, orders } from '@/db/schema';
@@ -102,6 +102,23 @@ export async function getOrder(userId: string, orderId: string, now = new Date()
   const simSpeed = simSpeedOverride ?? parseSimSpeed();
   await advanceOwnedOrder(userId, id, now, simSpeed);
   return orderView(userId, id, now, simSpeed);
+}
+
+export async function listOrders(userId: string, now = new Date()) {
+  const rows = await getDb().select({ id: orders.id, restaurantName: restaurants.name }).from(orders)
+    .innerJoin(restaurants, eq(restaurants.id, orders.restaurantId))
+    .where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt), desc(orders.id)).limit(30);
+  const result = [];
+  for (const row of rows) {
+    const order = await getOrder(userId, row.id, now);
+    result.push({
+      id: order.id, restaurantId: order.restaurantId, restaurantName: sanitizeCatalogText(row.restaurantName),
+      status: order.status, total: order.total, promisedEta: order.promisedEta,
+      etaRemainingMinutes: order.etaRemainingMinutes, placedAt: order.placedAt,
+      itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+    });
+  }
+  return { orders: result };
 }
 
 export async function cancelOrder(userId: string, orderId: string, now = new Date(), simSpeedOverride?: number) {

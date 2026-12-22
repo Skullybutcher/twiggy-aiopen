@@ -9,6 +9,8 @@ import { signup } from '@/services/auth';
 import { createApiToken } from '@/services/tokens';
 import { cancelOrder, getOrder, OrderNotCancellableError, parseSimSpeed } from '@/services/orders';
 import { GET } from '@/app/api/orders/[id]/route';
+import { GET as list } from '@/app/api/orders/route';
+import { GET as events } from '@/app/api/orders/[id]/events/route';
 import { POST } from '@/app/api/orders/[id]/cancel/route';
 
 if (!process.env.DATABASE_URL) {
@@ -47,6 +49,24 @@ function context(id: string) { return { params: Promise.resolve({ id }) }; }
 
 // Fixture setup and cleanup are deliberately direct DB writes: placement is not implemented yet.
 describe('owned order reads and lifecycle cancellation with Neon', () => {
+  it('scopes listing and event streams to the authenticated owner', async () => {
+    expect((await list(request('', 'GET', 'none'))).status).toBe(401);
+    expect((await events(request(orderA, 'GET', 'none'), context(orderA))).status).toBe(401);
+    expect((await events(request(orderB, 'GET'), context(orderB))).status).toBe(404);
+    expect((await events(request('invalid', 'GET'), context('invalid'))).status).toBe(400);
+    const response = await list(request('', 'GET', 'session'));
+    const body = await response.json();
+    expect(body.orders.map((order: { id: string }) => order.id)).toContain(orderA);
+    expect(body.orders.map((order: { id: string }) => order.id)).not.toContain(orderB);
+    const stream = await events(request(orderA, 'GET'), context(orderA));
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    const reader = stream.body!.getReader();
+    try {
+      const chunk = new TextDecoder().decode((await reader.read()).value);
+      expect(chunk).toContain('event: order');
+      expect(JSON.parse(chunk.split('data: ')[1])).toMatchObject({ id: orderA, status: 'PLACED', canCancel: true });
+    } finally { await reader.cancel(); }
+  }, 30000);
   beforeAll(async () => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(base); vi.stubEnv('SIM_SPEED', '1');
     a = await signup(emails[0], 'order-integration-password'); b = await signup(emails[1], 'order-integration-password');
