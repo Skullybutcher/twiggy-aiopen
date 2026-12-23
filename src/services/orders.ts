@@ -105,17 +105,30 @@ export async function getOrder(userId: string, orderId: string, now = new Date()
 }
 
 export async function listOrders(userId: string, now = new Date()) {
-  const rows = await getDb().select({ id: orders.id, restaurantName: restaurants.name }).from(orders)
+  const rows = await getDb().select({
+    order: orders, restaurantName: restaurants.name,
+    itemCount: sql<number>`(select coalesce(sum(${orderItems.quantity}), 0)
+      from ${orderItems} where ${orderItems.orderId} = ${orders.id})`.mapWith(Number),
+  }).from(orders)
     .innerJoin(restaurants, eq(restaurants.id, orders.restaurantId))
     .where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt), desc(orders.id)).limit(30);
   const result = [];
+  const simSpeed = parseSimSpeed();
   for (const row of rows) {
-    const order = await getOrder(userId, row.id, now);
+    let order = { ...row.order, status: statusInput.parse(row.order.status) };
+    const progress = deriveOrderProgress({ placedAt: order.placedAt, persistedStatus: order.status, now, simSpeed });
+    if (progress.missedEvents.length) {
+      order = await persistTransition(userId, order, progress.status, progress.missedEvents)
+        ? { ...order, status: progress.status }
+        : await advanceOwnedOrder(userId, order.id, now, simSpeed);
+    }
+    const terminal = order.status === 'DELIVERED' || order.status === 'CANCELLED';
+    const minutesElapsed = (now.getTime() - order.placedAt.getTime()) / 60_000;
     result.push({
       id: order.id, restaurantId: order.restaurantId, restaurantName: sanitizeCatalogText(row.restaurantName),
       status: order.status, total: order.total, promisedEta: order.promisedEta,
-      etaRemainingMinutes: order.etaRemainingMinutes, placedAt: order.placedAt,
-      itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+      etaRemainingMinutes: terminal ? 0 : Math.max(0, Math.ceil(order.promisedEta - Math.max(0, minutesElapsed * simSpeed))),
+      placedAt: order.placedAt, itemCount: row.itemCount,
     });
   }
   return { orders: result };

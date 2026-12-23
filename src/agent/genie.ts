@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
-import { classifyApprovalIntent } from '@/domain/approval';
+import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
 import type { SessionConstraints } from '@/domain/approval';
+import { normalizeAllergens, tightenEtaLimit } from '@/domain/guardrails';
+import type { getSuggestions } from '@/services/suggestions';
 import { generateGenieStep, noProviderKeysReason, routeLlm } from './llm-router';
 import type { GenieProvider, Routed } from './llm-router';
 import { genieToolNames, getGenieLlmTools } from './mcp-bridge';
@@ -17,6 +19,11 @@ export const genieSystemPrompt = [
   'Only server approval can place orders. Never claim an order is placed without a successful placement result.',
   'Respect all dietary, allergen, budget, city and ETA refusals. Do not route around them.',
   'Use exclude_allergens for the catalogue’s supported allergens: dairy, egg, gluten, peanut, shellfish, soy and tree_nut (or known aliases). Treat other exclusions as preferences without promising that the catalogue verifies them.',
+  'Understand common Hinglish requests such as teekha, bina peanut, 30 minute ke andar, veg dikhao, mera order kahan hai, and cancel kar do. Reply clearly in the user’s language or English, using the same tools and explicit approval rules.',
+  'Past-order suggestions are read-only catalogue data. Offer them for usual, reorder, or suggestion requests. Confirm what the user wants before changing the cart unless they explicitly requested a change.',
+  'When a requested lookup has no eligible matches, explain any active diet or allergen restrictions and offer verified options from one broader search. Drop only the dish-name or cuisine preference. Keep the city, diet, allergens, budget, ETA, rating and spice filters intact.',
+  'Look up a requested dish or cuisine before making a dietary or allergen claim about the available choices.',
+  'For an explicit order and quantity, check the catalogue and use the requested quantity. If the total is over budget, give the current cap and ask whether to raise it. An explicit new rupee cap authorizes retrying the request within that cap and presenting a preview. It does not approve placement.',
 ].join('\n');
 
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
@@ -27,8 +34,48 @@ const addressPattern = /(?:^|[,.!;?\n]|\b(?:and|please|for)\b)\s*(?:delivery add
 const dbInt = z.number().int().min(0).max(2147483647);
 const toolInput = z.record(z.string(), z.unknown());
 
+export function normalizeHinglishRequest(message: string): string {
+  return message
+    .replace(/\b(?:teekha|tikha|teekhi)\b/gi, 'spicy')
+    .replace(/\bbina\s+/gi, 'without ')
+    .replace(/\b(\d+)\s*(?:minutes?|mins?)\s+ke\s+andar\b/gi, 'within $1 minutes')
+    .replace(/\b(\d+)\s*(?:rupaye|rupees|rs\.?)\s*(?:ke\s+andar\b)?/gi, 'under $1')
+    .replace(/\brs\.?\s*(\d+)(?:\s+ke\s+andar\b)?/gi, 'under $1')
+    .replace(/\bunder\s+under\s+/gi, 'under ');
+}
+
+export function extractGenieConstraints(message: string): SessionConstraints {
+  return extractSessionConstraints(normalizeHinglishRequest(message).replace(/\bdikhao\b/gi, ','));
+}
+
+export function wantsSuggestions(message: string): boolean {
+  return /\b(?:usual|reorder|suggest(?:ion|ions)?)\b/i.test(message) ||
+    /^(?:(?:show|view)\s+(?:my\s+|the\s+)?)?(?:empty\s+)?cart[.!?]?$/i.test(message.trim());
+}
+
+export function wantsLatestOrder(message: string): boolean {
+  return /\border\b.*\bkahan\s+hai\b/i.test(message) && !uuidPattern.test(message);
+}
+
+export const unverifiedOrderReply = 'No order has been placed yet. Review the order preview and explicitly confirm to place it.';
+const placementClaim = /\b(?:(?:i|we)(?:['’]ve)?\s+(?:(?:have|just|successfully)\s+)*(?:placed|submitted|confirmed)\s+(?:(?:your|the|an)\s+)?order|(?:your\s+)?order(?:\s+(?:is|was|has\s+been|had\s+been|got|successfully|now))*\s+(?:placed|submitted|confirmed|on\s+(?:its|the)\s+way|out\s+for\s+delivery)|successfully\s+ordered|(?:your\s+)?food\s+(?:is\s+)?on\s+(?:its|the)\s+way|(?:order(?:\s+(?:place|submit|confirm))?|place)\s+ho\s+ga(?:ya|yi))\b/gi;
+
+export function guardOrderClaim(text: string): string {
+  const claimed = text.replace(/\*\*|__/g, '').split(/[.!?\n]+/).some((sentence) => {
+    for (const match of sentence.matchAll(placementClaim)) {
+      const prefix = sentence.slice(0, match.index);
+      if (/\b(?:no|neither|if|once|when|whether|before|after)\s*$/i.test(prefix)) continue;
+      if (/^\s*(?:is|was|has|had)\s*$/i.test(prefix)) continue;
+      if (/^\s*(?:if|once|when|before|after)\b[^,]*$/i.test(prefix)) continue;
+      return true;
+    }
+    return false;
+  });
+  return claimed ? unverifiedOrderReply : text;
+}
+
 function explicitBudget(message: string): number | undefined {
-  const match = budgetPattern.exec(message);
+  const match = budgetPattern.exec(normalizeHinglishRequest(message));
   const limit = match ? Number(match[1]) : 0;
   return limit > 0 && limit <= 2147483647 ? limit : undefined;
 }
@@ -41,15 +88,24 @@ function suppliedAddress(message: string, proposed: unknown): string | undefined
 }
 
 type Proposal = { tool: GenieTool; args: ToolArgs };
-export function parseFallbackIntent(message: string): Proposal | null {
-  const text = message.trim();
+
+function formatSuggestions(suggestions: Awaited<ReturnType<typeof getSuggestions>>['suggestions']) {
+  if (!suggestions.length) return 'I don’t have a past order that matches your current preferences.';
+  return ['Your usual dishes:', ...suggestions.map(({ dishId, dishName, price, restaurantName }) =>
+    `${dishName} (${dishId}) from ${restaurantName}, ₹${price}`), 'Tell me which dish you’d like to add.'].join('\n');
+}
+export function parseFallbackIntent(message: string, latestOrderId?: string): Proposal | null {
+  const text = normalizeHinglishRequest(message).trim();
   const budget = explicitBudget(text);
   const restaurant = /\bR\d{3}\b/i.exec(text)?.[0].toUpperCase();
   const dishId = /\bD\d{4}\b/i.exec(text)?.[0].toUpperCase();
   const orderId = uuidPattern.exec(text)?.[0];
-  if (orderId && /^(?:track|status)\b/i.test(text)) return { tool: 'track_order', args: { order_id: orderId } };
+  if ((orderId && /^(?:track|status)\b/i.test(text)) || wantsLatestOrder(text) || /\border\b.*\bkahan\s+hai\b/i.test(text)) {
+    const target = orderId ?? latestOrderId;
+    return target ? { tool: 'track_order', args: { order_id: target } } : null;
+  }
   if (orderId && /^cancel\b/i.test(text)) return { tool: 'cancel_order', args: { order_id: orderId } };
-  if (restaurant && /^(?:menu|show (?:the )?menu)\b/i.test(text)) return { tool: 'get_menu', args: { restaurant_id: restaurant } };
+  if (restaurant && /\bmenu\b/i.test(text)) return { tool: 'get_menu', args: { restaurant_id: restaurant } };
   if (dishId && /^(?:add|set|remove)\b/i.test(text)) {
     const explicitQuantity = /\bD\d{4}\b\s*(?:x\s*|to\s+)(\d+)\b/i.exec(text)?.[1]
       ?? /^(?:add|set)\s+(\d+)\s+D\d{4}\b/i.exec(text)?.[1];
@@ -63,17 +119,24 @@ export function parseFallbackIntent(message: string): Proposal | null {
   }
   if (/^(?:view (?:my |the )?|show (?:my |the )?)?cart[.!]?$/i.test(text)) return { tool: 'view_cart', args: {} };
   if (/^(?:preview|checkout)\b/i.test(text)) return { tool: 'preview_order', args: {} };
+  if (wantsSuggestions(text)) return null;
   if (!text || classifyApprovalIntent(text) !== 'other' ||
       /^(?:no|without|allergic|maybe|hi|hello|thanks|how|why|can|could|would|yes|add|set|remove|track|status|cancel|menu)\b/i.test(text)) return null;
-  const vegetarian = /\bvegetarian\b/i.test(text) && !/\bnon[-\s]?vegetarian\b/i.test(text);
+  const vegetarian = /\bveg(?:etarian)?\b/i.test(text) && !/\bnon[-\s]?veg(?:etarian)?\b/i.test(text);
+  const hinglishVeg = /\bveg\b/i.test(text) && /\bdikhao\b/i.test(text) && vegetarian;
+  const { maxEtaMinutes, excludedAllergens } = extractGenieConstraints(message);
   const query = text.replace(/^(?:search(?: for)?|find|browse|order|show(?: me)?|i want|i'd like)\s*/i, '')
     .replace(etaPattern, '').replace(budgetPattern, '')
+    .replace(/\bdikhao\b/gi, '').replace(hinglishVeg ? /\bveg\b/gi : /$^/, '')
     .split(/[,;]|\b(?:no|without|allergic to)\b/i, 1)[0]
     .replace(/\bthat arrives\s*$/i, '').replace(/^vegetarian(?:\s+dishes)?\s*$/i, '')
     .replace(/^(?:some|something)\b\s*/i, '').replace(/[.!?]+$/, '').trim().slice(0, 120);
   return { tool: 'search_restaurants', args: {
     ...(query ? { query } : {}), ...(budget === undefined ? {} : { max_price: budget }),
     ...(vegetarian ? { veg_only: true } : {}),
+    ...(/\b(?:teekha|tikha|teekhi)\b/i.test(message) ? { min_spice: 4 } : {}),
+    ...(maxEtaMinutes !== null ? { max_eta_minutes: maxEtaMinutes } : {}),
+    ...(/\bbina\b/i.test(message) && excludedAllergens.length ? { exclude_allergens: excludedAllergens } : {}),
   } };
 }
 
@@ -137,8 +200,28 @@ function formatChoice(dish: z.infer<typeof choice>) {
 
 const searchOutput = z.object({ restaurants: z.array(z.object({
   name: z.string(), id: z.string(), open: z.boolean(), matchingDishes: z.array(choice),
-})) });
-const menuOutput = z.object({ permitted_dishes: z.array(choice) });
+})), excludedCounts: z.object({ diet: dbInt, allergen: dbInt }).optional() });
+const menuOutput = z.object({
+  permitted_dishes: z.array(choice),
+  blocked_dishes: z.array(z.object({ reasonCode: z.string() })).optional(),
+});
+
+function zeroResultConstraints(name: 'search_restaurants' | 'get_menu', output: ToolArgs) {
+  if (name === 'search_restaurants') {
+    const parsed = searchOutput.parse(output);
+    if (parsed.restaurants.some(({ matchingDishes }) => matchingDishes.length)) return null;
+    return {
+      diet: Boolean(parsed.excludedCounts?.diet),
+      allergen: Boolean(parsed.excludedCounts?.allergen),
+    };
+  }
+  const parsed = menuOutput.parse(output);
+  if (parsed.permitted_dishes.length) return null;
+  return {
+    diet: Boolean(parsed.blocked_dishes?.some(({ reasonCode }) => reasonCode === 'DIET_CONFLICT')),
+    allergen: Boolean(parsed.blocked_dishes?.some(({ reasonCode }) => reasonCode === 'ALLERGEN_CONFLICT')),
+  };
+}
 
 function summarize(name: GenieTool, result: McpResult): string {
   if (!result.ok) return result.message;
@@ -181,19 +264,32 @@ interface TurnOptions {
   bridge: GenieMcpBridge;
   constraints: SessionConstraints;
   profile?: { diet: string; allergens: string[]; city: string | null; defaultBudget: number; hasDeliveryAddress: boolean };
+  suggestions?: Awaited<ReturnType<typeof getSuggestions>>['suggestions'];
+  latestOrderId?: string;
   allowHosted: boolean;
   emitTrace: (trace: TraceEvent) => void;
   emitCart: (cart: ToolArgs) => void;
   onPreview: (preview: PreviewPayload) => Promise<void>;
 }
 
-export async function runGenieTurn(options: TurnOptions): Promise<{ provider: GenieProvider; text: string; fallbackReason?: string }> {
+export interface HostedUsage {
+  provider: Exclude<GenieProvider, 'fallback'>;
+  model?: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+export async function runGenieTurn(options: TurnOptions): Promise<{
+  provider: GenieProvider; text: string; fallbackReason?: string; usage?: HostedUsage[];
+}> {
   const { bridge, message } = options;
+  const usage: HostedUsage[] = [];
   // Callers can supply a full chat session. Only these two fields belong in the model context.
   const { excludedAllergens, maxEtaMinutes } = options.constraints;
   const constraints = { excludedAllergens, maxEtaMinutes };
   const maxCalls = 6;
   let calls = 0;
+  let relaxationUsed = false;
   const run = (name: GenieTool, args?: ToolArgs): Promise<McpResult> => {
     if (calls >= maxCalls) return Promise.resolve({
       ok: false, status: 'error', reasonCode: 'STEP_LIMIT', message: 'I reached the tool limit for this turn.',
@@ -235,6 +331,80 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
     return result;
   }
 
+  async function explainBudgetStop(result: McpResult, knownCart?: McpResult) {
+    if (result.ok || result.reasonCode !== 'BUDGET_EXCEEDED') return;
+    const current = knownCart ?? await run('view_cart');
+    const currentCap = current.ok ? z.object({ budgetCap: dbInt.nullish() }).safeParse(current.output).data?.budgetCap : undefined;
+    const cap = explicitBudget(message) ?? currentCap ?? options.profile?.defaultBudget;
+    const budget = cap === undefined ? 'your current budget' : `your ₹${cap.toLocaleString('en-IN')} budget`;
+    return `This request exceeds ${budget}. Would you like to raise the budget for this order? If so, tell me the new maximum in rupees.`;
+  }
+
+  async function explainEmptyLookup(proposal: Proposal, result: McpResult, knownCart?: McpResult) {
+    const { tool: name, args } = proposal;
+    if (!result.ok || (name !== 'search_restaurants' && name !== 'get_menu')) return;
+    const removed = zeroResultConstraints(name, result.output);
+    if (!removed) return;
+    const passedExclusions = z.array(z.string()).optional().safeParse(args.exclude_allergens);
+    if (!passedExclusions.success) return;
+    const requestAllergies = normalizeAllergens([
+      ...(options.profile?.allergens ?? []), ...excludedAllergens, ...(passedExclusions.data ?? []),
+    ]);
+    const diets = [options.profile?.diet === 'nonveg' ? undefined : options.profile?.diet,
+      args.veg_only === true ? 'vegetarian-only' : undefined].filter(Boolean);
+    const hasDiet = removed.diet || diets.length > 0;
+    if (!removed.allergen && !requestAllergies.length && !hasDiet) return;
+    const describe = (allergies: string[]) => {
+      const filters = [
+        ...(allergies.length ? [`allergens to avoid: ${allergies.join(', ')}`]
+        : removed.allergen ? ['your saved allergen exclusions'] : []),
+        ...(hasDiet ? [diets.length ? `${diets.join(' and ')} diet` : 'your dietary restrictions'] : []),
+      ];
+      return `I couldn’t find eligible dishes matching that request. I’ll keep your safety filters: ${filters.join(' and ')}.`;
+    };
+    // For menu lookup the restaurant is the soft selector. Every other menu
+    // filter is also a search filter. Keep implicit "spicy" as a numeric floor.
+    const { query, cuisine, restaurant_id, ...hard } = args;
+    const hasSoftFilter = Boolean(query || cuisine || restaurant_id);
+    if (relaxationUsed || !hasSoftFilter || calls >= maxCalls || hard.max_spice === 0) return describe(requestAllergies);
+    relaxationUsed = true;
+    const current = knownCart ?? await run('view_cart');
+    if (!current.ok || calls >= maxCalls) return `${describe(requestAllergies)} I couldn’t verify alternatives right now.`;
+    const limits = z.object({
+      budgetCap: dbInt.nullish(), excluded_allergens: z.array(z.string()).optional(),
+      max_eta_minutes: dbInt.nullish(),
+    }).safeParse(current.output);
+    if (!limits.success) return `${describe(requestAllergies)} I couldn’t verify alternatives right now.`;
+    if (typeof query === 'string' && /(?:^|\s)spicy(?:\s|$)/i.test(query) && hard.min_spice === undefined) hard.min_spice = 4;
+    const budget = Math.min(
+      explicitBudget(message) ?? Infinity, limits.data.budgetCap ?? options.profile?.defaultBudget ?? Infinity,
+      typeof hard.max_price === 'number' ? hard.max_price : Infinity,
+    );
+    if (Number.isFinite(budget)) hard.max_price = budget;
+    const eta = tightenEtaLimit(
+      tightenEtaLimit(typeof hard.max_eta_minutes === 'number' ? hard.max_eta_minutes : null, maxEtaMinutes),
+      limits.data.max_eta_minutes,
+    );
+    if (eta !== null) hard.max_eta_minutes = eta;
+    const allergies = normalizeAllergens([...requestAllergies, ...(limits.data.excluded_allergens ?? [])]);
+    const explanation = describe(allergies);
+    if (allergies.length) hard.exclude_allergens = allergies;
+    const broader = await run('search_restaurants', hard);
+    if (!broader.ok) return `${explanation} I couldn’t verify alternatives right now.`;
+    const alternatives = new Map<string, string>();
+    for (const restaurant of searchOutput.parse(broader.output).restaurants) {
+      if (!restaurant.open) continue;
+      for (const dish of restaurant.matchingDishes) {
+        if (!alternatives.has(dish.id)) alternatives.set(dish.id, `${formatChoice(dish)} from ${restaurant.name}`);
+        if (alternatives.size === 3) break;
+      }
+      if (alternatives.size === 3) break;
+    }
+    return alternatives.size
+      ? [explanation, 'These alternatives match your filters:', ...alternatives.values()].join('\n')
+      : `${explanation} I found no eligible alternatives from open restaurants.`;
+  }
+
   // Find a real blocked dish for the demo instead of inventing a catalogue ID.
   if (/^add a peanut dish to my cart[.!]?$/i.test(message.trim()) && constraints.excludedAllergens.includes('peanut')) {
     const current = await run('view_cart');
@@ -262,13 +432,30 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
   }
 
   const fallback = async (fallbackReason?: string) => {
-    const proposal = parseFallbackIntent(message);
+    const proposal = parseFallbackIntent(message, options.latestOrderId);
+    let text: string;
+    if (proposal) {
+      const result = await invoke(proposal);
+      text = await explainBudgetStop(result) ?? await explainEmptyLookup(proposal, result) ?? summarize(proposal.tool, result);
+      if (proposal.tool === 'view_cart' && result.ok && !cart.parse(result.output).items.length && options.suggestions?.length) {
+        text += `\n${formatSuggestions(options.suggestions)}`;
+      }
+    } else if (wantsSuggestions(message)) {
+      text = formatSuggestions(options.suggestions ?? []);
+    } else if (wantsLatestOrder(message)) {
+      text = 'I couldn’t find an order to track.';
+    } else if (/^cancel\b/i.test(message.trim())) {
+      text = 'Share the order ID to cancel that order.';
+    } else {
+      text = /^add a peanut dish to my cart[.!]?$/i.test(message.trim())
+        ? 'Try the no-peanuts prompt first to see the allergen guardrail in action.'
+        : 'Tell me what to search for, or use a dish ID to add an item. You can also ask to view the cart or preview the order.';
+    }
     return {
       provider: 'fallback' as const,
       ...(fallbackReason ? { fallbackReason } : {}),
-      text: proposal ? summarize(proposal.tool, await invoke(proposal)) :
-        /^add a peanut dish to my cart[.!]?$/i.test(message.trim()) ? 'Try the no-peanuts prompt first to see the allergen guardrail in action.' :
-        'Tell me what to search for, or use a dish ID to add an item. You can also ask to view the cart or preview the order.',
+      ...(usage.length ? { usage } : {}),
+      text,
     };
   };
 
@@ -285,18 +472,32 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
     { role: 'user', content: message },
   ];
   const context = JSON.stringify({
-    profile: options.profile, constraints, cart: initialCart.ok ? initialCart.output : null,
+    profile: options.profile, constraints, suggestions: options.suggestions, latestOrderId: options.latestOrderId,
+    cart: initialCart.ok ? initialCart.output : null,
   }).slice(0, 8000);
   const system = `${genieSystemPrompt}\nCurrent cart and chat restrictions, for reference: ${context}`;
   let last: { name: GenieTool; result: McpResult } | undefined;
   let provider: Exclude<GenieProvider, 'fallback'> = 'gemini';
   let fallbackReason: string | undefined;
   let respondOnly = false;
-  const reply = (text: string) => ({ provider, text, ...(fallbackReason ? { fallbackReason } : {}) });
+  let observedCart = initialCart;
+  const reply = (text: string) => ({ provider, text, usage, ...(fallbackReason ? { fallbackReason } : {}) });
 
   while ((respondOnly || calls < maxCalls) && !deadline.aborted) {
     const routed: Routed<Awaited<ReturnType<typeof generateGenieStep>>> = await routeLlm(
-      (candidate, key) => generateGenieStep(candidate, key, system, messages, tools, deadline, respondOnly),
+      async (candidate, key) => {
+        try {
+          const step = await generateGenieStep(candidate, key, system, messages, tools, deadline, respondOnly);
+          usage.push({
+            provider: candidate, model: step.response.modelId,
+            inputTokens: step.totalUsage.inputTokens ?? null, outputTokens: step.totalUsage.outputTokens ?? null,
+          });
+          return step;
+        } catch (error) {
+          usage.push({ provider: candidate, inputTokens: null, outputTokens: null });
+          throw error;
+        }
+      },
       keys, provider,
     );
     if (routed.fallbackReason) {
@@ -305,7 +506,8 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
     if (routed.provider === 'fallback') break;
     provider = routed.provider;
     const step = routed.output;
-    const text = step.text.trim();
+    const modelText = step.text.trim();
+    const text = guardOrderClaim(modelText);
     if (respondOnly || !step.toolCalls.length) {
       if (text) return reply(text);
       return last ? reply(summarize(last.name, last.result)) : fallback(fallbackReason);
@@ -333,9 +535,13 @@ export async function runGenieTurn(options: TurnOptions): Promise<{ provider: Ge
         await traceTool(name, async () => invalid, options.emitTrace);
         return reply(last ? summarize(last.name, last.result) : invalid.message);
       }
-      const result = await invoke({ tool: name, args: args.data });
+      const request = { tool: name, args: args.data };
+      const result = await invoke(request);
       last = { name, result };
-      if (name === 'preview_order') return reply(summarize(name, result));
+      if (result.ok && (name === 'view_cart' || name === 'add_to_cart')) observedCart = result;
+      const safetyReply = await explainBudgetStop(result, observedCart) ?? await explainEmptyLookup(request, result, observedCart);
+      if (safetyReply) return reply(safetyReply);
+      if (name === 'preview_order' || name === 'track_order') return reply(summarize(name, result));
       outputs.push({
         type: 'tool-result', toolName: name, toolCallId: proposal.toolCallId,
         output: { type: 'text', value: modelResult(name, result) },

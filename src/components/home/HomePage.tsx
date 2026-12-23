@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import GuardrailSandbox from './GuardrailSandbox';
 import OrderWalkthrough from './OrderWalkthrough';
@@ -15,6 +16,25 @@ const sessionLabels = {
 };
 
 export default function HomePage() {
+  const router = useRouter();
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoError, setDemoError] = useState('');
+  async function startDemo() {
+    if (demoBusy) return;
+    setDemoBusy(true);
+    setDemoError('');
+    try {
+      const response = await fetch('/api/demo', { method: 'POST' });
+      if (!response.ok) {
+        setDemoError(response.status === 429 ? 'Too many demo requests. Please try again shortly.' : 'Demo is unavailable. Please try again.');
+        return;
+      }
+      const result = await response.json() as { redirectTo?: string };
+      if (result.redirectTo !== '/chat') throw new Error('Invalid demo response');
+      router.push(result.redirectTo);
+    } catch { setDemoError('Connection interrupted. Please try again.'); }
+    finally { setDemoBusy(false); }
+  }
   const [session, setSession] = useState<keyof typeof sessionLabels>('loading');
   useEffect(() => {
     const controller = new AbortController();
@@ -36,6 +56,10 @@ export default function HomePage() {
               <Link className={styles.primary} href="/chat">Ask Genie</Link>
             </div>
             <Link className={styles.quietLink} href="/restaurants">Browse restaurants <span aria-hidden="true">→</span></Link>
+            <button type="button" className={styles.primary} disabled={demoBusy} onClick={() => void startDemo()}>
+              {demoBusy ? 'Starting demo…' : 'Try the demo'}
+            </button>
+            {demoError && <p role="alert">{demoError}</p>}
           </div>
           <GuardrailSandbox />
         </section>

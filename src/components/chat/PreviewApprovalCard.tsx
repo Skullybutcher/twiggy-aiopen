@@ -18,7 +18,7 @@ export default function PreviewApprovalCard({ preview, pending, city, busy, onAc
   onAction: (action: ChatAction) => void;
   onPreview: () => void;
 }) {
-  const active = pending !== null && (!preview || pending.confirmationId === preview.confirmation_id);
+  const active = pending !== null && preview !== null && pending.confirmationId === preview.confirmation_id;
   const highValue = active && pending.requiresHighValueAck;
   const second = highValue && pending.highValuePrompted;
   const receipt = preview?.safety_receipt;
@@ -39,6 +39,7 @@ export default function PreviewApprovalCard({ preview, pending, city, busy, onAc
           ))}
         </ul>
       ) : <p className={styles.muted}>Request a fresh preview to review the items and safety receipt before confirming.</p>}
+      {!preview && pending && <button type="button" className={styles.primaryButton} onClick={onPreview} disabled={busy}>Preview my order</button>}
       {total !== undefined && (
         <dl className={styles.previewTotal}>
           <dt>Total</dt><dd className="tabular-nums">{rupees(total)}</dd>

@@ -1,17 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import type { getOrder } from '@/services/orders';
+import { useState } from 'react';
 import { canCancelOrder, ORDER_PROGRESSION } from '@/domain/lifecycle';
 import type { OrderStatus } from '@/domain/lifecycle';
-import { money, orderTime, OrderMeta, StatusBadge, statusLabels, terminal, useOrderRestaurant } from './OrderPresentation';
+import { money, orderTime, OrderMeta, StatusBadge, statusLabels, useOrderRestaurant } from './OrderPresentation';
+import { useOrderEvents } from './useOrderEvents';
+import type { OrderSnapshot } from './useOrderEvents';
 import styles from './orders.module.css';
-
-type Order = Omit<Awaited<ReturnType<typeof getOrder>>, 'placedAt' | 'timeline'> & {
-  placedAt: string;
-  timeline: Array<{ status: OrderStatus; at: string }>;
-};
 
 const stageLabels = ['Placed', 'Accepted', 'Preparing', 'Out for delivery', 'Delivered'];
 const eventDetails: Record<OrderStatus, string> = {
@@ -23,30 +19,13 @@ const eventDetails: Record<OrderStatus, string> = {
   CANCELLED: 'The order was cancelled.',
 };
 
-export default function OrderTrackerClient({ initial, observedAt }: { initial: Order; observedAt: number }) {
-  const [order, setOrder] = useState(initial);
-  const [connection, setConnection] = useState<{ status: OrderStatus; state: 'live' | 'reconnecting' } | null>(null);
-  const [estimatedArrival, setEstimatedArrival] = useState(observedAt + initial.etaRemainingMinutes * 60_000);
+export default function OrderTrackerClient({ initial, observedAt }: { initial: OrderSnapshot; observedAt: number }) {
+  const updates = useOrderEvents(initial.id, initial, observedAt);
+  const order = updates.order ?? initial;
+  const estimatedArrival = (updates.observedAt ?? observedAt) + order.etaRemainingMinutes * 60_000;
   const restaurant = useOrderRestaurant(initial.restaurantId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const source = useRef<EventSource | null>(null);
-  useEffect(() => {
-    if (terminal(order.status)) return;
-    const stream = new EventSource(`/api/orders/${initial.id}/events`);
-    source.current = stream;
-    stream.onopen = () => setConnection({ status: order.status, state: 'live' });
-    stream.onerror = () => setConnection({ status: order.status, state: 'reconnecting' });
-    stream.addEventListener('order', (event) => {
-      try {
-        const next = JSON.parse(event.data) as Order;
-        setOrder((previous) => terminal(previous.status) ? previous : next);
-        if (terminal(next.status)) stream.close();
-        else setEstimatedArrival(Date.now() + next.etaRemainingMinutes * 60_000);
-      } catch { setConnection({ status: order.status, state: 'reconnecting' }); }
-    });
-    return () => { stream.close(); source.current = null; };
-  }, [initial.id, order.status]);
 
   async function cancel() {
     if (busy) return;
@@ -58,14 +37,14 @@ export default function OrderTrackerClient({ initial, observedAt }: { initial: O
         setError(response.status === 409 ? 'This order has already progressed beyond cancellation.' : 'Couldn’t cancel the order. Please try again.');
         return;
       }
-      source.current?.close();
-      setOrder(await response.json() as Order);
+      updates.updateOrder(await response.json() as OrderSnapshot);
     } catch { setError('Connection interrupted. Please try again.'); }
     finally { setBusy(false); }
   }
-  const completed = terminal(order.status);
-  const live = !completed && connection?.status === order.status && connection.state === 'live';
-  const connectionLabel = completed ? 'Completed' : live ? 'Live updates' : connection ? 'Reconnecting' : 'Connecting';
+  const completed = updates.terminal;
+  const live = updates.connection === 'live';
+  const connectionLabel = completed ? 'Completed' : live ? 'Live updates'
+    : updates.connection === 'reconnecting' ? 'Reconnecting' : 'Connecting';
   const canCancel = canCancelOrder(order.status);
   const progress = order.status === 'CANCELLED' ? -1 : ORDER_PROGRESSION.indexOf(order.status);
   const timeline = [...order.timeline].reverse();

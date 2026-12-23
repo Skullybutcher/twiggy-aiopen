@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { canCancelOrder } from '@/domain/lifecycle';
 import type { listOrders } from '@/services/orders';
 import { money, OrderMeta, StatusBadge, terminal, useOrderRestaurant } from './OrderPresentation';
@@ -65,9 +65,23 @@ function ActiveOrder({ order, onCancelled }: { order: Entry; onCancelled: (id: s
 }
 
 export default function OrderList({ orders }: { orders: Entry[] }) {
+  const [loadedOrders, setLoadedOrders] = useState(orders);
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    setLoadedOrders(orders);
+    setLoadError('');
+    const controller = new AbortController();
+    fetch('/api/orders', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Couldn’t refresh orders.');
+        const result = await response.json() as { orders: Entry[] };
+        if (!controller.signal.aborted) setLoadedOrders(result.orders);
+      }).catch(() => { if (!controller.signal.aborted) setLoadError('Couldn’t refresh orders. Showing the last loaded list.'); });
+    return () => controller.abort();
+  }, [orders]);
   const [filter, setFilter] = useState<typeof filters[number]>('All');
   const [cancelled, setCancelled] = useState<string[]>([]);
-  const current = orders.map((order): Entry => cancelled.includes(order.id) ? { ...order, status: 'CANCELLED' } : order);
+  const current = loadedOrders.map((order): Entry => cancelled.includes(order.id) ? { ...order, status: 'CANCELLED' } : order);
   const active = current.filter(({ status }) => !terminal(status));
   const past = current.filter(({ status }) => terminal(status));
   const showActive = filter !== 'Past' && active.length > 0;
@@ -76,6 +90,7 @@ export default function OrderList({ orders }: { orders: Entry[] }) {
   return (
     <section className={styles.page} aria-labelledby="orders-title">
       <header className={`${styles.row} ${styles.listHeader}`}>
+        {loadError && <p role="alert">{loadError}</p>}
         <div className={styles.titleGroup}>
           <h1 id="orders-title">Your orders</h1>
           <span className={`${styles.meta} tabular-nums`} role="status">{active.length} active · {past.length} past</span>

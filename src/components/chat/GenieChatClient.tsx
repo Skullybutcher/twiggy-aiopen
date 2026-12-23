@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { PreviewPayload } from '@/agent/genie';
 import { TwiggyMark } from '@/components/brand/TwiggyMark';
+import { StatusBadge, statusLabels } from '@/components/orders/OrderPresentation';
+import { useOrderEvents } from '@/components/orders/useOrderEvents';
 import LiveCartPanel, { rupees } from './LiveCartPanel';
 import type { ActiveConstraints, CartSnapshot } from './LiveCartPanel';
 import PreviewApprovalCard from './PreviewApprovalCard';
@@ -28,6 +30,7 @@ interface Message {
   provider?: Provider;
   fallbackReason?: string;
   preview?: PreviewPayload;
+  placedOrderId?: string;
 }
 interface SavedMessage extends Omit<Message, 'key' | 'trace'> {
   id: string;
@@ -46,7 +49,7 @@ type EventPayloads = {
   preview: PreviewPayload;
   cart: CartSnapshot;
   delta: { text: string };
-  done: { provider: Provider; messageId: string; fallbackReason?: string };
+  done: { provider: Provider; messageId: string; fallbackReason?: string; placedOrderId?: string };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -64,6 +67,14 @@ const prompts = [
 ];
 const emptyConstraints = { excludedAllergens: [], maxEtaMinutes: null };
 const eventTypes = new Set(['session', 'trace', 'preview', 'cart', 'delta', 'done', 'error']);
+
+function placementId(message: Message): string | undefined {
+  if (message.role !== 'assistant') return;
+  if (message.placedOrderId) return message.placedOrderId;
+  // Older server replies carry the placement trace and a deterministic order link.
+  if (!message.trace.some(({ tool, status }) => tool === 'place_order' && status === 'ok')) return;
+  return /^Order ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}): /i.exec(message.content)?.[1];
+}
 
 function rememberSession(id: string) {
   try { sessionStorage.setItem(sessionKey, id); } catch { /* The URL is sufficient if storage is unavailable. */ }
@@ -131,6 +142,19 @@ export default function GenieChatClient() {
   const [session, setSession] = useState<Session | null>(null);
   const [cart, setCart] = useState<CartSnapshot | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [usual, setUsual] = useState<Array<{ dishId: string; dishName: string; price: number }>>([]);
+  useEffect(() => {
+    if (!session) return;
+    const controller = new AbortController();
+    fetch('/api/suggestions', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (response.ok) {
+          const result = await response.json() as { suggestions: Array<{ dishId: string; dishName: string; price: number }> };
+          if (!controller.signal.aborted) setUsual(result.suggestions);
+        }
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [session?.sessionId]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState<Busy | null>('starting');
   const [error, setError] = useState('');
@@ -230,6 +254,7 @@ export default function GenieChatClient() {
           case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
           case 'done': updateAssistant((entry) => ({
             ...entry, provider: event.data.provider, fallbackReason: event.data.fallbackReason,
+            placedOrderId: event.data.placedOrderId,
           })); break;
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
@@ -258,7 +283,7 @@ export default function GenieChatClient() {
     startWork('turn', async (signal) => { await send(turn, signal); });
   }
 
-  function removeFromCart(dishId?: string) {
+  function updateCart(dishId?: string, quantity?: number) {
     if (!session || work.current) return;
     startWork('cart', async (signal) => {
       if (session.pendingConfirmation) {
@@ -267,8 +292,11 @@ export default function GenieChatClient() {
         }, signal);
         if (!cleared) return;
       }
-      const query = dishId ? `?dishId=${encodeURIComponent(dishId)}` : '';
-      const response = await fetch(`/api/cart${query}`, { method: 'DELETE', signal });
+      const query = dishId && quantity === undefined ? `?dishId=${encodeURIComponent(dishId)}` : '';
+      const response = await fetch(`/api/cart${query}`, quantity === undefined ? { method: 'DELETE', signal } : {
+        method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dishId, quantity }),
+      });
       if (response.status === 401) { router.replace('/login'); return; }
       if (!response.ok) throw await responseError(response, 'Couldn’t update the cart.');
       const next = await response.json() as CartSnapshot;
@@ -294,9 +322,13 @@ export default function GenieChatClient() {
   const previewActions = { busy: locked, onAction: submitAction, onPreview: () => submitMessage('Preview my order') };
   const cartProps = {
     cart, constraints: session ?? emptyConstraints, busy: locked,
-    onRemove: removeFromCart, onClear: () => removeFromCart(),
+    onRemove: (dishId: string) => updateCart(dishId), onClear: () => updateCart(),
+    onQuantity: (dishId: string, quantity: number) => updateCart(dishId, quantity),
   };
   const latestProvider = messages.findLast(({ provider }) => provider !== undefined);
+  const latestPlacement = messages.findLast((message) => placementId(message) !== undefined);
+  const activeOrderId = latestPlacement ? placementId(latestPlacement) ?? null : null;
+  const tracking = useOrderEvents(activeOrderId);
 
   return (
     <section className={styles.workspace} aria-labelledby="chat-title">
@@ -353,12 +385,30 @@ export default function GenieChatClient() {
                       return part;
                     })}</p>
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
+                  {message.key === latestPlacement?.key && activeOrderId && (
+                    <p className={styles.muted} role="status">
+                      {tracking.order ? <>
+                        <StatusBadge status={tracking.order.status} />
+                        {!tracking.terminal && ` · ${tracking.order.etaRemainingMinutes} min remaining`}
+                        {tracking.order.timeline.length > 1 && ` · ${statusLabels[tracking.order.status]}`}
+                        {tracking.connection === 'reconnecting' && ' · Reconnecting'}
+                      </> : tracking.connection === 'reconnecting' ? 'Reconnecting to order tracking' : 'Connecting to order tracking'}
+                      {' · '}<Link href={`/orders/${activeOrderId}`}>View order</Link>
+                    </p>
+                  )}
                 </article>
               );
             })}
             {pending && !inlinePreview && <PreviewApprovalCard preview={null} pending={pending} {...previewActions} />}
           </div>
           <form onSubmit={onSubmit} className={styles.composer}>
+            {usual.length > 0 && <section aria-label="Your usual">
+              <h2>Your usual</h2>
+              <ul className={styles.promptList}>
+                {usual.map((dish) => <li key={dish.dishId}><button type="button" disabled={locked}
+                  onClick={() => submitMessage(`add ${dish.dishId}`)}>{dish.dishName} · {rupees(dish.price)}</button></li>)}
+              </ul>
+            </section>}
             {error && <div className={styles.error} role="alert">
               {error}
               {retry && <button type="button" className={styles.quietButton} disabled={busy !== null}
