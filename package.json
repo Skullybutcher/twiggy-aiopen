@@ -13,8 +13,10 @@
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
     "db:seed": "node --experimental-strip-types src/db/seed.ts",
-    "eval:offline": "npx tsx scripts/eval.ts --mode=offline",
-    "eval:live": "npx tsx scripts/eval.ts --mode=live --delay-ms=6500"
+    "eval:offline": "npx tsx scripts/eval.ts --suite=guardrails --mode=offline",
+    "eval:live": "npx tsx scripts/eval.ts --suite=guardrails --mode=live --delay-ms=6500",
+    "eval:sample": "npx tsx scripts/eval.ts --suite=sample --mode=offline",
+    "eval:sample:live": "npx tsx scripts/eval.ts --suite=sample --mode=live --limit=25 --delay-ms=6500"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.148",
@@ -37,7 +39,11 @@
     "@types/react-dom": "^19.3.0",
     "drizzle-kit": "^0.31.11",
     "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "tsx": "^4.23.16"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  }
 }

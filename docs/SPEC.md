@@ -19,10 +19,14 @@ Rate limiting uses a rolling minute per serverless instance. Signup and login al
 
 ## REST API
 
+There are 26 REST method/path contracts across 18 API paths. The separate /mcp transport exports GET, POST and DELETE.
+
 **Session** means the authenticated cookie. **Either** means a valid bearer token or session. Inputs are JSON bodies unless noted. Business errors from cart and order operations can include `error.reasonCode`, `error.message`, and `error.details`.
 
 | Method and path | Auth | Input and response highlights |
 | --- | --- | --- |
+| `GET /api/suggestions` | Either | Returns up to five guardrail-filtered past-order dishes ranked by frequency then recency, plus basedOnOrders. Each suggestion includes restaurantId, restaurantName, dishId, dishName, price, timesOrdered, lastOrderedAt, and reason. |
+| `POST /api/demo` | Public | Origin-checked, 10 requests/minute per IP. HTTP 201 creates an isolated is_eval user, sets the normal session cookie, and returns {ok:true, redirectTo:"/chat", user:{city,diet,allergens,defaultBudget}}. Defaults are Hyderabad, veg, peanut excluded, ₹500, and a delivery address. |
 | `GET /api/health` | Public | Checks database connectivity. HTTP 200 returns `{status:"ok", db:"connected"}`, and HTTP 503 returns the disconnected state. |
 | `POST /api/auth/signup` | Public | `email`, `password` (8–128 characters). Returns HTTP 201 with `user` and sets the session cookie. |
 | `POST /api/auth/login` | Public | `email`, `password`. Returns `user` and sets the session cookie. |

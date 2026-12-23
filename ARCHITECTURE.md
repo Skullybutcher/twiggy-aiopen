@@ -59,3 +59,40 @@ The router targets zero-cost operation. It tries the configured Gemini model, de
 | Per-instance rate limits | In-memory counters are local to each serverless instance. Redis or Upstash would enforce shared limits across instances. |
 | Per-order token spend limit | A token limit caps individual orders. A cumulative rolling limit would require durable spend accounting. |
 | Search pagination | The cursor anchors to a restaurant ID in the current sorted result. An `is_open` change can reorder the next page, so restart the search if the page shifts. Stable pagination across updates would require a snapshot or versioned cursor. |
+
+## Data model
+
+All tables and constraints below follow [the Drizzle schema](src/db/schema.ts). IDs are UUID primary keys except restaurant and dish string IDs and the profile user key.
+
+| Table | Keys and relationships |
+| --- | --- |
+| users | UUID primary key; unique email; is_eval flags isolated synthetic users |
+| sessions | UUID key; user_id references users with cascade deletion; unique token_hash |
+| profiles | user_id is primary key and cascading users reference; diet check enforces the four profile diets |
+| api_tokens | UUID key; cascading user_id reference; unique token_hash; expiry, revocation and spend limit |
+| restaurants | String primary key; city/cuisine index; description_raw retained in storage |
+| dishes | String primary key; restaurant_id cascades from restaurants; positive price and valid veg_type checks |
+| carts | UUID key; unique cascading user_id; restaurant reference; version and persisted safety limits |
+| cart_items | UUID key; cascading cart_id; dish_id and added_by user references; unique cart/dish pair; quantity 1–20 check |
+| confirmations | UUID key; user_id and cart_id references; snapshot_hash, cart_version, expiry, used_at, address, max_eta_minutes; order_id stores the placed order identifier |
+| orders | UUID key; user and restaurant references; valid status check and user/placed-time index |
+| order_items | UUID key; cascading order_id; dish ID, name, unit price and quantity snapshots |
+| order_events | UUID key; cascading order_id; status and event time |
+| audit_log | UUID key; user/token identifiers are plain columns; tool, outcome, reason and duration |
+| group_sessions | UUID key; cart and host references; unique share_token_hash; reserved schema for group orders |
+| chat_sessions | UUID key; cascading user_id; persisted constraints, pending approval state and timestamps |
+| chat_messages | UUID key; cascading session_id; user/assistant role check; content and bounded trace JSON |
+
+The confirmation table is named confirmations in SQL. Its snapshot_hash implements the order-confirmation contract. Eval cleanup explicitly deletes audit rows, confirmations, orders and carts before users. Order children cascade from orders; sessions, tokens, profiles and chat sessions cascade from users; messages cascade from chat sessions. Explicit deletion covers references such as cart_items.added_by and non-cascading ownership columns. Cleanup verifies the tracked identities and related rows are gone.
+
+## Additional agent and reviewer flows
+
+The server-side order-claim guard in src/agent/genie.ts replaces unsupported placement claims in free-form model replies with a preview-and-confirm reminder. It preserves negated explanations and conditional guidance. Pattern matching has language coverage limits. Server approval still controls the placement operation.
+
+G2 derives preference memory from the caller’s non-cancelled orders. GET /api/suggestions ranks by distinct order frequency and recency and filters each candidate through current profile, availability and domain rules. Relevant Genie turns receive a concise user-scoped summary.
+
+G3 shares EventSource lifecycle handling through src/components/orders/useOrderEvents.ts. The tracker and chat subscribe to /api/orders/[id]/events, show reconnect state, and close at terminal delivery or cancellation. Successful placement records placedOrderId in the saved chat response for reload hydration.
+
+POST /api/demo creates a non-loginable is_eval account, a normal DB-backed session and a safe default profile in one database batch. The endpoint checks origin, limits each IP to ten requests/minute and returns a session cookie.
+
+Hinglish normalization maps common search, spice, budget, exclusion and tracking phrases to the same tool arguments. Existing canonical allergen extraction handles exclusions; explicit approval remains subject to the shared approval state machine.

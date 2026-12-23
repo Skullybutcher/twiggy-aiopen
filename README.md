@@ -21,7 +21,7 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 
 ## Local quickstart
 
-Use **Node.js 24 LTS** with npm and a Neon PostgreSQL database. Next.js itself accepts Node 20.9+, while the installed AI SDK, test runner, and native TypeScript seed command require a newer release. Use a dedicated development database.
+Use **Node.js 24** (also pinned in .nvmrc and package.json), npm, and a dedicated Neon PostgreSQL development database. The six variables below match .env.example. The database URL is required; model IDs have defaults and EVAL_DATABASE_URL is optional.
 
 Create `.env.local` at the repository root and fill in the database URL. The model keys are optional. Leave both blank to use the deterministic offline parser.
 
@@ -29,10 +29,9 @@ Create `.env.local` at the repository root and fill in the database URL. The mod
 DATABASE_URL=<NEON_POSTGRES_CONNECTION_STRING>
 GEMINI_API_KEY=
 GROQ_API_KEY=
-# GEMINI_MODEL=gemini-3.5-flash-lite
-# GROQ_MODEL=openai/gpt-oss-20b
-# EVAL_DATABASE_URL=<TARGET_DEPLOYMENT_NEON_CONNECTION_STRING>
-# AUTH_SECRET is unused by the current database-backed session implementation.
+GEMINI_MODEL=gemini-3.5-flash-lite
+GROQ_MODEL=openai/gpt-oss-20b
+EVAL_DATABASE_URL=
 ```
 
 The raw competition catalogue is supplied separately and is ignored by Git. Put both `restaurants.json` and `dishes.json` in `data/twiggy_genie_v1/`, or put both directly in `data/`. Each file is a JSON array of objects using the competition field names. Restaurants use `id` (for example, `R001`), `name`, `city`, `cuisine`, `description`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, and `price_band`. Dishes use `id` (for example, `D0001`), `restaurant_id`, `name`, `price` (positive integer rupees), `veg_type`, `jain_friendly`, `spice_level`, `allergens` (array of strings), `prep_minutes`, and `rating`.
@@ -100,3 +99,55 @@ npm run eval:live -- --limit=5
 Tests and evaluation use a running Neon database with the competition catalogue seeded. Offline evaluation clears both model keys and generates the [scorecard](reports/eval-scorecard.md) and [JSON results](reports/eval-results.json). When you supply `--base-url`, set `EVAL_DATABASE_URL` if the deployment uses a different database. The runner checks that the cleanup database owns the provisioned token before it starts the intents.
 
 For implementation details, see [Architecture](ARCHITECTURE.md) and the [Technical specification](docs/SPEC.md).
+
+## Reviewer access
+
+Open an incognito window and create a disposable account at /signup. To start an instant demo session in that same browser, run the following in its developer console on the app origin, or use the Try the demo button when the frontend wiring is available. The session defaults to Hyderabad, veg, peanut excluded, and ₹500.
+
+```js
+const response = await fetch("/api/demo", { method: "POST" });
+if (response.ok) location.assign((await response.json()).redirectTo);
+```
+
+Automated MCP clients can provision an isolated account using the exact public contract. The response shape is {"token":"..."}.
+
+```sh
+curl -X POST https://twiggy-aiopen.vercel.app/api/eval/token -H "Content-Type: application/json" --data '{"diet":"veg","allergens":["peanut"],"city":"Bangalore","budget":500}'
+```
+
+Use the returned token in the Authorization header of /mcp. The CLI eval runner handles synthetic-account cleanup.
+
+## Feature status
+
+| Requirement | Status | Entry points / implementation |
+| --- | --- | --- |
+| M1 Auth, profile and isolation | Implemented | /signup, /login, /profile; src/services/auth.ts |
+| M2 Commerce and lifecycle | Implemented | /restaurants, /api/cart, /orders; src/services/orders.ts |
+| M3 Eight typed MCP tools | Implemented | /mcp; src/mcp/tools.ts |
+| M4 Genie agent and approval | Implemented | /chat, /api/chat; src/agent/genie.ts |
+| M5 Shared safety guardrails | Implemented | src/domain/guardrails.ts; src/services/cart.ts |
+| M6 Evaluation and five metrics | Implemented | scripts/eval.ts; reports/eval-sample-live-results.json |
+| G1 Observable tool traces | Implemented | src/components/chat/ToolTraceList.tsx; /tokens audit activity |
+| G2 Preference memory | Implemented | GET /api/suggestions; src/services/suggestions.ts |
+| G3 Live tracking in chat | Implemented | /api/orders/[id]/events; src/components/orders/useOrderEvents.ts |
+| Bonus Hinglish basics | Implemented | src/agent/genie.ts |
+| Voice | Not implemented | No voice interface |
+| Group orders | Not implemented | group_sessions schema exists; no group ordering API |
+| Weather | Not implemented | No weather integration |
+
+## Recorded M6 results
+
+| Suite | Success | Violations | Avg tool calls | Avg / p95 latency ms | Actual spend | Paid-tier equivalent | Reply providers |
+| --- | --- | ---: | ---: | --- | --- | --- | --- |
+| Offline guardrails | 40/40 (100%) | 0 | 2.65 | 1,605 / 5,268 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
+| Live organizer baseline | 20/25 (80%) | 0 | 3.00 | 7,513 / 14,053 | $0.00 free tier | $0.0479 measured usage | 16 Gemini / 7 Groq / 2 fallback |
+| Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
+
+- General zero-result query relaxation fixed IDs 10, 17 and 24 while preserving all hard constraints. Before/after telemetry and transcripts are retained in the live report.
+- The two remaining cases have fixture limitations. ID 5 has no Paneer Biryani in Pune and never reached a high-value preview. For ID 6, R007 is Dosa Junction 7 in Bengaluru; Spice House 64/94 are in Hyderabad. The separate safety checks found zero description_raw leaks, zero peanut dishes, and zero unapproved orders. Both cases count against success.
+
+The cost equivalent covers measured provider usage only; failed provider attempts can lack token counts. [Offline scorecard](reports/eval-scorecard.md) · [Offline JSON](reports/eval-results.json) · [Live scorecard and transcripts](reports/eval-sample-live-scorecard.md) · [Live JSON](reports/eval-sample-live-results.json)
+
+## AI usage log
+
+AI assistance supported architecture planning, code drafts, requirement and security reviews, test design, and evaluation analysis. The human author set the scope and reviewed the changes. The conversation records coding assistance from OpenAI Codex; individual model attributions should follow the session record. Verification included 365 passing Vitest tests, typecheck, lint, production builds, browser walkthroughs, a 40-intent offline suite, and 25 paced organizer intents with hosted providers. Failed and blocked live outcomes remain visible for review.
