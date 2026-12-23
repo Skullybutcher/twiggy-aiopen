@@ -18,12 +18,14 @@ export default function ToolTraceList({ trace, live = false }: { trace: ChatTrac
 
   return (
     <details className={styles.trace} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>MCP tool activity <span>{trace.length}</span></summary>
-      <ul className={styles.traceList} aria-label="Tool calls">
+      <summary>MCP tool trace <span className="tabular-nums">{trace.length}</span></summary>
+      <ul className={`${styles.traceList} tabular-nums`} aria-label="Tool calls">
         {trace.map((entry) => (
           <li key={entry.id} className={styles.tracePill}>
             <code>{entry.tool}</code>
-            <span className={styles.traceStatus} data-status={entry.status}>{entry.status}</span>
+            <span className={styles.traceStatus} data-status={entry.status}>
+              <span className={styles.srOnly}>{entry.status}</span>
+            </span>
             {entry.durationMs !== undefined && <span>{entry.durationMs} ms</span>}
             {entry.reasonCode && <code className={styles.traceReason}>{entry.reasonCode}</code>}
             {entry.summary && <span>{entry.summary}</span>}

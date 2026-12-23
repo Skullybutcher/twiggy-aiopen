@@ -10,9 +10,10 @@ export interface PendingConfirmation {
   highValuePrompted: boolean;
 }
 
-export default function PreviewApprovalCard({ preview, pending, busy, onAction, onPreview }: {
+export default function PreviewApprovalCard({ preview, pending, city, busy, onAction, onPreview }: {
   preview: PreviewPayload | null;
   pending: PendingConfirmation | null;
+  city?: string;
   busy: boolean;
   onAction: (action: ChatAction) => void;
   onPreview: () => void;
@@ -21,30 +22,38 @@ export default function PreviewApprovalCard({ preview, pending, busy, onAction, 
   const highValue = active && pending.requiresHighValueAck;
   const second = highValue && pending.highValuePrompted;
   const receipt = preview?.safety_receipt;
+  const total = preview?.total ?? pending?.total;
   return (
     <section className={styles.preview} aria-label="Order preview">
       <header className={styles.previewHeading}>
-        <div><p className={styles.kicker}>Order preview</p><h3>{preview?.restaurant.name ?? 'Review your order'}</h3></div>
-        {(preview || pending) && <strong>{rupees(preview?.total ?? pending!.total)}</strong>}
+        <div>
+          <p className={styles.kicker}>Order preview</p>
+          <h3>{preview?.restaurant.name ?? 'Review your order'}{city && <span className={styles.muted}> · {city}</span>}</h3>
+        </div>
+        {preview && <span className={`${styles.muted} tabular-nums`}>ETA {preview.eta_minutes} min</span>}
       </header>
-      {preview && receipt ? (
+      {preview ? (
+        <ul className={`${styles.previewItems} tabular-nums`}>
+          {preview.items.map((item) => (
+            <li key={item.dishId}><span>{item.quantity} × {item.name}</span><strong>{rupees(item.subtotal)}</strong></li>
+          ))}
+        </ul>
+      ) : <p className={styles.muted}>Request a fresh preview to review the items and safety receipt before confirming.</p>}
+      {total !== undefined && (
+        <dl className={styles.previewTotal}>
+          <dt>Total</dt><dd className="tabular-nums">{rupees(total)}</dd>
+        </dl>
+      )}
+      {preview && receipt && (
         <>
-          <ul className={styles.previewItems}>
-            {preview.items.map((item) => (
-              <li key={item.dishId}><span>{item.quantity} × {item.name}</span><strong>{rupees(item.subtotal)}</strong></li>
-            ))}
-          </ul>
-          <dl className={styles.previewDetails}>
-            <div><dt>Estimated delivery</dt><dd>{preview.eta_minutes} min</dd></div>
-            <div><dt>Deliver to</dt><dd>{preview.address}</dd></div>
-          </dl>
+          <p className={styles.address}><span className={styles.muted}>Deliver to</span> {preview.address}</p>
           <div className={styles.receipt}>
             <h4>Safety receipt</h4>
-            <dl className={styles.previewDetails}>
+            <dl className={`${styles.previewDetails} tabular-nums`}>
               <div><dt>Diet checked</dt><dd>{receipt.diet_checked}</dd></div>
               <div><dt>Allergens checked</dt><dd>{receipt.allergens_checked.join(', ').replaceAll('_', ' ') || 'None specified'}</dd></div>
               <div><dt>Budget cap</dt><dd>{rupees(receipt.budget_cap)}</dd></div>
-              <div><dt>Restaurant</dt><dd>{receipt.restaurant_open ? 'Open' : 'Closed'}</dd></div>
+              <div><dt>Restaurant</dt><dd className={receipt.restaurant_open ? undefined : styles.blocked}>{receipt.restaurant_open ? 'Open' : 'Closed'}</dd></div>
             </dl>
             {!!receipt.warnings.length && (
               <ul className={styles.warnings} aria-label="Safety warnings">
@@ -54,19 +63,19 @@ export default function PreviewApprovalCard({ preview, pending, busy, onAction, 
             <p className={styles.muted}>{receipt.disclaimer}</p>
           </div>
         </>
-      ) : <p className={styles.muted}>Request a fresh preview to review the items and safety receipt before confirming.</p>}
+      )}
       {active && (
         <>
           {highValue && <p className={styles.highValue} role={second ? 'status' : undefined}>
-            {second ? 'Confirm again to place this order.' : 'Orders over ₹2,000 require a second confirmation.'}
+            {second ? 'Confirm again to place this order.' : <>Orders over <span className="tabular-nums">₹2,000</span> require a second confirmation.</>}
           </p>}
           <div className={styles.previewActions}>
             {preview ? (
-              <button type="button" className="button" disabled={busy} onClick={() => onAction(second ? 'confirm_high_value' : 'confirm')}>
-                {second ? `Confirm High-Value Order (${rupees(pending.total)})` : highValue ? 'Confirm order details' : 'Confirm & Place Order'}
+              <button type="button" className={styles.primaryButton} disabled={busy} onClick={() => onAction(second ? 'confirm_high_value' : 'confirm')}>
+                {second ? <>Confirm high-value order (<span className="tabular-nums">{rupees(pending.total)}</span>)</> : highValue ? 'Confirm order details' : 'Confirm Order'}
               </button>
-            ) : <button type="button" className="button" onClick={onPreview} disabled={busy}>Preview my order</button>}
-            <button type="button" className="button secondary" onClick={() => onAction('reject')} disabled={busy}>Cancel</button>
+            ) : <button type="button" className={styles.primaryButton} onClick={onPreview} disabled={busy}>Preview my order</button>}
+            <button type="button" className={styles.secondaryButton} onClick={() => onAction('reject')} disabled={busy}>Cancel</button>
           </div>
         </>
       )}

@@ -5,11 +5,43 @@ import { useEffect, useRef, useState } from 'react';
 import { rupees } from '@/components/chat/LiveCartPanel';
 import type { CartSnapshot } from '@/components/chat/LiveCartPanel';
 import type { getRestaurantMenu } from '@/services/search';
+import { profileReadout, useRestaurantProfile } from './restaurantPresentation';
+import styles from './restaurants.module.css';
 
 type Menu = Awaited<ReturnType<typeof getRestaurantMenu>>;
 type Change = { dishId: string; quantity: number; method: 'POST' | 'PATCH' | 'DELETE' };
 type Problem = { message: string; reasonCode?: string; replacement?: Change };
-const dietLabels = { veg: 'Vegetarian', egg: 'Contains egg', nonveg: 'Non-vegetarian' };
+const dietLabels = { veg: 'Veg', egg: 'Contains egg', nonveg: 'Non-veg' };
+const categories = [
+  { key: 'veg', label: 'Vegetarian' },
+  { key: 'jain', label: 'Jain friendly' },
+  { key: 'egg', label: 'Egg dishes' },
+  { key: 'nonveg', label: 'Non-vegetarian' },
+  { key: 'other', label: 'Other dishes' },
+];
+
+function QuantityStepper({ dishId, name, quantity, busy, onChange }: {
+  dishId: string;
+  name: string;
+  quantity: number;
+  busy: boolean;
+  onChange: (change: Change) => void;
+}) {
+  if (quantity === 0) return (
+    <button type="button" className={styles.secondary} disabled={busy} aria-label={`Add ${name}`}
+      onClick={() => onChange({ dishId, quantity: 1, method: 'POST' })}>+ Add</button>
+  );
+
+  return (
+    <div className={`${styles.stepper} tabular-nums`}>
+      <button type="button" disabled={busy} aria-label={quantity === 1 ? `Remove ${name}` : `Decrease ${name}`}
+        onClick={() => onChange({ dishId, quantity: quantity - 1, method: quantity === 1 ? 'DELETE' : 'PATCH' })}>−</button>
+      <span aria-label="Quantity">{quantity}</span>
+      <button type="button" disabled={busy || quantity >= 20} aria-label={`Increase ${name}`}
+        onClick={() => onChange({ dishId, quantity: quantity + 1, method: 'PATCH' })}>+</button>
+    </div>
+  );
+}
 
 export default function RestaurantMenuClient({ id }: { id: string }) {
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -19,6 +51,7 @@ export default function RestaurantMenuClient({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const mutationInFlight = useRef(false);
+  const profile = useRestaurantProfile();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,69 +112,132 @@ export default function RestaurantMenuClient({ id }: { id: string }) {
     }
   }
 
-  if (!menu || !cart) return <section>
-    <Link href="/restaurants">← Restaurants</Link>
-    {loadError ? <div className="notice error"><p role="alert">{loadError}</p>
-      <button type="button" className="button secondary" onClick={() => { setLoadError(''); setAttempt((value) => value + 1); }}>Try again</button>
-    </div> : <p className="loading" role="status">Loading menu and cart…</p>}
-  </section>;
+  if (!menu || !cart) return (
+    <section className={styles.page} aria-label="Restaurant menu">
+      <Link className={styles.quietLink} href="/restaurants">← All restaurants</Link>
+      {loadError ? <div className={styles.error} role="alert">
+        <span>{loadError}</span>
+        <button type="button" className={styles.secondary} onClick={() => { setLoadError(''); setAttempt((value) => value + 1); }}>Try again</button>
+      </div> : <p className={styles.feedback} role="status">Loading menu and cart…</p>}
+    </section>
+  );
 
   const { restaurant, permittedDishes, blockedDishes } = menu;
   const estimates = permittedDishes.flatMap(({ etaMinutes }) => etaMinutes === null ? [] : [etaMinutes]);
   const eta = estimates.length ? Math.min(...estimates) : null;
-  const quantityByDish = new Map(cart.items.map(({ dishId, quantity }) => [dishId, quantity]));
+  const sameRestaurant = cart.restaurant?.id === restaurant.id;
+  const quantityByDish = new Map(sameRestaurant ? cart.items.map(({ dishId, quantity }) => [dishId, quantity]) : []);
   const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
+  const replacement = problem?.reasonCode === 'CART_CONFLICT' && cart.restaurant && !sameRestaurant ? problem.replacement : undefined;
+  const budget = cart.budgetCap ?? profile?.defaultBudget;
+  const sections = categories.map(({ key, label }) => ({
+    key, label, dishes: permittedDishes.filter((dish) =>
+      (dish.vegType === 'veg' && dish.jainFriendly === true ? 'jain' : dish.vegType ?? 'other') === key),
+  })).filter(({ dishes }) => dishes.length > 0);
 
-  return <section>
-    <Link href="/restaurants">← Restaurants</Link>
-    <h1 style={{ marginTop: 16 }}>{restaurant.name}</h1>
-    <p>{restaurant.cuisine} · {restaurant.city} · {restaurant.rating.toFixed(1)} ★</p>
-    <p><strong style={{ color: restaurant.open ? 'var(--accent)' : '#ffe1a1' }}>{restaurant.open ? 'Open' : 'Closed'}</strong>
-      {' · '}{eta === null ? 'ETA unavailable' : `From ${eta} min`} · Usual hours {restaurant.openHours || 'unavailable'}</p>
-    <aside className="form-panel" aria-label="Cart summary" style={{ position: 'sticky', top: 0, zIndex: 1, marginBlock: 20, padding: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <strong role="status">{itemCount} {itemCount === 1 ? 'item' : 'items'} · {rupees(cart.total)}
-          {cart.restaurant && ` · ${cart.restaurant.name}`}</strong>
-        <Link className="button" href="/chat">Review &amp; Checkout with Genie</Link>
-      </div>
-      {cart.warnings.length > 0 && <ul style={{ color: '#ffe1a1' }}>{cart.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-      {problem && <div className="notice error" style={{ marginTop: 10, marginBottom: 0 }}>
-        <div role="alert">{problem.reasonCode && <strong>{problem.reasonCode} · </strong>}{problem.message}</div>
-        {problem.replacement && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-          <button type="button" className="button" disabled={busy}
-            onClick={() => { if (problem.replacement) void changeCart(problem.replacement, true); }}>Replace cart with this restaurant</button>
-          <button type="button" className="button secondary" onClick={() => setProblem(null)}>Keep current cart</button>
-        </div>}
-      </div>}
-    </aside>
-    <h2>Menu</h2>
-    {!permittedDishes.length && <p>No dishes match your safety profile.</p>}
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 14 }}>
-      {permittedDishes.map((dish) => {
-        const quantity = quantityByDish.get(dish.id) ?? 0;
-        return <article className="form-panel" key={dish.id} style={{ padding: 18 }}>
-          <h3 style={{ marginTop: 0 }}>{dish.name}</h3>
-          <p><strong>{rupees(dish.price)}</strong></p>
-          <p className="hint">{dish.vegType ? dietLabels[dish.vegType] : 'Diet unverified'} · Spice {dish.spiceLevel}/5 · {dish.prepMinutes} min prep</p>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12 }}>
-            {quantity === 0 ? <button type="button" className="button secondary" disabled={busy}
-              aria-label={`Add ${dish.name}`} onClick={() => void changeCart({ dishId: dish.id, quantity: 1, method: 'POST' })}>+ Add</button>
-              : <>
-                <button type="button" className="button secondary" disabled={busy} aria-label={quantity === 1 ? `Remove ${dish.name}` : `Decrease ${dish.name}`}
-                  onClick={() => void changeCart({ dishId: dish.id, quantity: quantity - 1, method: quantity === 1 ? 'DELETE' : 'PATCH' })}>−</button>
-                <span aria-label="Quantity">{quantity}</span>
-                <button type="button" className="button secondary" disabled={busy || quantity >= 20} aria-label={`Increase ${dish.name}`}
-                  onClick={() => void changeCart({ dishId: dish.id, quantity: quantity + 1, method: 'PATCH' })}>+</button>
-              </>}
+  return (
+    <section className={styles.page} aria-labelledby="restaurant-title">
+      <Link className={styles.quietLink} href="/restaurants">← All restaurants</Link>
+      <header className={styles.detailHeader}>
+        <div>
+          <h1 id="restaurant-title">{restaurant.name}</h1>
+          <p className={styles.meta}>
+            <span>{restaurant.cuisine} · {restaurant.city}</span>
+            <span className={`${styles.availability} tabular-nums`} data-open={restaurant.open}>{restaurant.open ? 'Open' : 'Closed'}</span>
+            <span className="tabular-nums" title="Usual hours">{restaurant.openHours || 'Hours unavailable'}</span>
+          </p>
+        </div>
+        <div className={`${styles.detailMetrics} tabular-nums`}>
+          <span>{restaurant.rating.toFixed(1)} ★ · {eta === null ? 'ETA unavailable' : `From ${eta} min`}</span>
+          <span className={styles.meta}>{permittedDishes.length} safe · {blockedDishes.length} hidden</span>
+        </div>
+      </header>
+      {replacement && (
+        <div className={styles.conflict} role="alert">
+          <p><code>CART_CONFLICT</code> · {problem?.message}</p>
+          <div className={styles.actions}>
+            <button type="button" className={styles.secondary} disabled={busy}
+              onClick={() => void changeCart(replacement, true)}>Clear &amp; switch</button>
+            <button type="button" className={styles.quietButton} onClick={() => setProblem(null)}>Dismiss</button>
           </div>
-        </article>;
-      })}
-    </div>
-    <details className="form-panel" style={{ marginTop: 20 }}>
-      <summary>Hidden by your safety profile ({blockedDishes.length})</summary>
-      {blockedDishes.length ? <ul>{blockedDishes.map((dish) => <li key={dish.id}>
-        <strong>{dish.name}</strong> · <code>{dish.reasonCode}</code> · {dish.message}
-      </li>)}</ul> : <p>No dishes were blocked by your profile.</p>}
-    </details>
-  </section>;
+        </div>
+      )}
+      {problem && !replacement && (
+        <div className={styles.error} role="alert">
+          <span>{problem.reasonCode === 'CART_CONFLICT' ? 'The cart changed. Check the current quantities and try again.'
+            : <>{problem.reasonCode && <><code>{problem.reasonCode}</code> · </>}{problem.message}</>}</span>
+          <button type="button" className={styles.quietButton} onClick={() => setProblem(null)}>Dismiss</button>
+        </div>
+      )}
+      <div className={styles.workspace}>
+        <div className={styles.menu}>
+          {sections.length > 0 && <nav className={styles.categories} aria-label="Menu categories">
+            {sections.map(({ key, label }) => <a key={key} href={`#menu-${key}`}>{label}</a>)}
+          </nav>}
+          {!permittedDishes.length && <p className={styles.feedback}>No dishes match your safety profile.</p>}
+          {sections.map(({ key, label, dishes }) => (
+            <section className={styles.card} key={key} id={`menu-${key}`} aria-labelledby={`menu-title-${key}`}>
+              <header className={styles.groupHeading}>
+                <h2 id={`menu-title-${key}`}>{label}</h2>
+                <span className={`${styles.meta} tabular-nums`}>{dishes.length} {dishes.length === 1 ? 'item' : 'items'}</span>
+              </header>
+              <ul className={styles.menuRows}>
+                {dishes.map((dish) => (
+                  <li key={dish.id}>
+                    <div>
+                      <h3>{dish.name}</h3>
+                      <p className={`${styles.dishMeta} tabular-nums`}>
+                        {dish.vegType ? dietLabels[dish.vegType] : 'Diet unverified'} · Spice {dish.spiceLevel}/5 ·{' '}
+                        {dish.allergens === null ? 'Allergens unverified' : dish.allergens.length
+                          ? dish.allergens.map((allergen) => allergen.replaceAll('_', ' ')).join(', ') : 'No listed allergens'}
+                        {' · '}<span>{rupees(dish.price)}</span>
+                      </p>
+                      <p className={`${styles.meta} tabular-nums`}>{dish.prepMinutes} min prep</p>
+                    </div>
+                    <QuantityStepper dishId={dish.id} name={dish.name} quantity={quantityByDish.get(dish.id) ?? 0}
+                      busy={busy} onChange={changeCart} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          <details className={`${styles.card} ${styles.hiddenDishes}`}>
+            <summary>
+              Hidden by your safety profile <span className="tabular-nums">· {blockedDishes.length}</span>
+              {profile && <span className={`${styles.meta} tabular-nums`}>{profileReadout(profile)}</span>}
+            </summary>
+            {blockedDishes.length ? <ul className={styles.blockedRows}>{blockedDishes.map((dish) => <li key={dish.id}>
+              <div><strong>{dish.name}</strong><p className={styles.meta}>{dish.message}</p></div>
+              <code>{dish.reasonCode}</code>
+            </li>)}</ul> : <p className={styles.emptyDrawer}>No dishes were blocked by your profile.</p>}
+          </details>
+        </div>
+        <aside className={`${styles.card} ${styles.cart}`} aria-labelledby="cart-title">
+          <header className={styles.cartHeading}>
+            <h2 id="cart-title">Your cart</h2>
+            <span className={`${styles.meta} tabular-nums`} role="status">{itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
+          </header>
+          {cart.restaurant ? <p className={styles.meta}>
+            <span>{cart.restaurant.name}</span>
+            {cart.etaMinutes !== null && <span className="tabular-nums">ETA {cart.etaMinutes} min</span>}
+          </p> : <p className={styles.meta}>Your cart is empty.</p>}
+          <div className={styles.budget}>
+            <div><span>Budget used</span><span className="tabular-nums">{rupees(cart.total)} / {budget === undefined ? 'Profile default' : rupees(budget)}</span></div>
+            {budget !== undefined && budget > 0 && <progress aria-label="Budget used" aria-valuetext={`${rupees(cart.total)} of ${rupees(budget)}`}
+              value={Math.min(cart.total, budget)} max={budget} />}
+          </div>
+          <ul className={styles.cartItems}>
+            {cart.items.map((item) => <li key={item.dishId}>
+              <span>{item.name}</span>
+              <QuantityStepper dishId={item.dishId} name={item.name} quantity={item.quantity} busy={busy} onChange={changeCart} />
+              <span className="tabular-nums">{rupees(item.subtotal)}</span>
+            </li>)}
+          </ul>
+          <p className={styles.cartTotal}><strong>Total</strong><strong className="tabular-nums">{rupees(cart.total)}</strong></p>
+          {cart.warnings.length > 0 && <ul className={styles.warnings}>{cart.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+          <Link className={styles.primary} href="/chat">Review &amp; confirm in Chat <span aria-hidden="true">→</span></Link>
+        </aside>
+      </div>
+    </section>
+  );
 }

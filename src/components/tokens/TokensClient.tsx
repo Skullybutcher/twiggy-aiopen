@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { rupees } from '@/components/chat/LiveCartPanel';
+import styles from '@/components/account/account.module.css';
 
 type Token = {
   id: string;
@@ -13,6 +14,7 @@ type Token = {
   revokedAt: string | null;
 };
 type Activity = {
+  tokenId?: string | null;
   id: string;
   at: string;
   tool: string;
@@ -24,9 +26,6 @@ type TokenData = { tokens: Token[]; recentActivity: Activity[] };
 const productionEndpoint = 'https://twiggy-aiopen.vercel.app/mcp';
 const dateFormat = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
 const visibleDate = (value: string) => `${dateFormat.format(new Date(value))} IST`;
-const codeStyle = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: 'var(--bg)', borderRadius: 8 } as const;
-const cellStyle = { padding: '10px 14px', textAlign: 'start', borderBottom: '1px solid var(--line)' } as const;
-const badgeStyle = (color: string) => ({ display: 'inline-block', border: '1px solid var(--line)', borderRadius: 18, padding: '2px 9px', color });
 
 function clientSnippets(endpoint: string) {
   const config = (settings: object) => JSON.stringify({ mcpServers: { twiggy: settings } }, null, 2);
@@ -67,6 +66,7 @@ export default function TokensClient() {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [client, setClient] = useState(0);
   const activeOperation = useRef(false);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -144,75 +144,108 @@ export default function TokensClient() {
     } catch { setError('Clipboard access is unavailable. Select the text and copy it manually.'); }
   }
 
-  return <section style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20 }}>
-    <header><h1 style={{ marginBottom: 8 }}>Connected Assistants</h1><p className="lead">Create and manage access tokens for your MCP clients.</p></header>
-    <form className="form-panel" onSubmit={create}>
-      <h2>Create a token</h2>
-      <fieldset className="form-grid" disabled={busy || !data} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-        <label className="field">Label<input name="label" required maxLength={60} placeholder="e.g. Claude Desktop" /></label>
-        <label className="field">Spend limit per order (₹)<input name="spendLimit" type="number" min={1} max={2147483647} step={1} placeholder="No limit" /></label>
-        <label className="field">Expires in days<input name="expiresInDays" type="number" min={1} max={365} step={1} defaultValue={90} /></label>
-      </fieldset>
-      <button className="button" disabled={busy || !data}>Create token</button>
-    </form>
-    {issued && <section className="notice" aria-label="New token" style={{ margin: 0 }}>
-      <h2>Copy your new token</h2>
-      <p>Save it now. It won’t be shown again after you dismiss this banner or leave the page.</p>
-      <pre style={codeStyle}><code>{issued.token}</code></pre>
-      <div className="form-actions">
-        <button className="button" type="button" onClick={() => void copy(issued.token, 'Token')}>Copy token</button>
-        <button className="button secondary" type="button" onClick={() => setIssued(null)}>Dismiss</button>
-      </div>
-    </section>}
-    {error && <p role="alert" className="notice error" style={{ margin: 0 }}>{error}</p>}
-    {status && <p role="status" className="notice" style={{ margin: 0 }}>{status}</p>}
-    <section className="form-panel">
-      <div className="form-actions">
-        <h2>Your tokens</h2>
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void run(() => refresh())}>Refresh tokens and activity</button>
-      </div>
-      {!data && !error && <p role="status">Loading tokens…</p>}
-      {data?.tokens.length === 0 && <p>No tokens created yet.</p>}
-      {data?.tokens.map((token) => {
-        const expired = token.expiresAt !== null && Date.parse(token.expiresAt) <= Date.now();
-        const state = token.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
-        return <article key={token.id} style={{ borderTop: '1px solid var(--line)', marginTop: 12, paddingTop: 12, overflowWrap: 'anywhere' }}>
-          <div className="form-actions"><h3 style={{ margin: 0 }}>{token.label}</h3>
-            <span style={badgeStyle(state === 'Active' ? 'var(--accent)' : '#ffe1a1')}>{state}</span>
+  const snippets = clientSnippets(endpoint);
+  const snippet = snippets[client];
+  const tokenNames = new Map(data?.tokens.map(({ id, label }) => [id, label]));
+  return (
+    <section className={styles.page} aria-labelledby="tokens-title">
+      <header className={styles.pageHeader}>
+        <div>
+          <h1 id="tokens-title">Connected assistants</h1>
+          <p>Mint personal bearer tokens for your MCP clients.</p>
+        </div>
+        <button type="button" className={`${styles.endpoint} tabular-nums`} onClick={() => void copy(endpoint, 'MCP endpoint')}
+          aria-label="Copy MCP endpoint URL" title={endpoint}>POST /mcp <span className={styles.copyIcon} aria-hidden="true" /></button>
+      </header>
+      {issued && <section className={styles.reveal} aria-labelledby="reveal-title">
+        <h2 id="reveal-title">Copy your new token</h2>
+        <p>Save it now. It won’t be shown again after you dismiss this banner or leave the page.</p>
+        <div className={styles.revealBody}>
+          <pre><code>{issued.token}</code></pre>
+          <button className={styles.primary} type="button" onClick={() => void copy(issued.token, 'Token')}>Copy token</button>
+          <button className={styles.quietButton} type="button" onClick={() => setIssued(null)}>Dismiss</button>
+        </div>
+      </section>}
+      {error && <p role="alert" className={styles.error}>{error}</p>}
+      <p role="status" className={styles.feedback}>{status}</p>
+      <div className={styles.tokensGrid}>
+        <section className={`${styles.card} ${styles.tokenCard}`} aria-labelledby="manage-title">
+          <h2 id="manage-title">Mint and manage tokens</h2>
+          <form onSubmit={create}>
+            <fieldset className={styles.formFields} disabled={busy || !data}>
+              <div className={styles.mintRow}>
+                <label className={styles.field}>
+                  <span className={styles.srOnly}>Token label</span>
+                  <input name="label" required maxLength={60} placeholder="Token label (e.g. Claude Desktop)" />
+                </label>
+                <button className={styles.primary} type="submit" disabled={busy || !data}>Mint token</button>
+              </div>
+              <div className={styles.mintOptions}>
+                <label className={styles.field}>Spend limit per order (₹)<input name="spendLimit" type="number" min={1} max={2147483647} step={1} placeholder="No limit" /></label>
+                <label className={styles.field}>Expires in days<input name="expiresInDays" type="number" min={1} max={365} step={1} defaultValue={90} /></label>
+              </div>
+            </fieldset>
+          </form>
+          <div className={styles.tokenListHeading}>
+            <h3>Your tokens</h3>
+            <button className={styles.quietButton} type="button" disabled={busy}
+              onClick={() => void run(() => refresh())}>Refresh tokens and activity</button>
           </div>
-          <p>Spend limit {token.spendLimit === null ? 'No limit' : rupees(token.spendLimit)}</p>
-          <p className="hint">Created {token.createdAt ? visibleDate(token.createdAt) : 'Unknown'} · Expires {token.expiresAt ? visibleDate(token.expiresAt) : 'Never'}</p>
-          {!token.revokedAt && <button className="button secondary" type="button" style={{ marginTop: 10 }}
-            aria-label={`Revoke ${token.label}`} disabled={busy} onClick={() => void revoke(token)}>Revoke</button>}
-        </article>;
-      })}
+          {!data && !error && <p className={styles.meta} role="status">Loading tokens…</p>}
+          {data?.tokens.length === 0 && <p className={styles.meta}>No tokens created yet.</p>}
+          {data?.tokens.map((token) => {
+            const expired = token.expiresAt !== null && Date.parse(token.expiresAt) <= Date.now();
+            const state = token.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
+            return <article key={token.id} className={styles.tokenRow} data-state={state}>
+              <div>
+                <h3>{token.label}</h3>
+                <p className={`${styles.meta} tabular-nums`}>Created {token.createdAt ? visibleDate(token.createdAt) : 'Unknown'} · Expires {token.expiresAt ? visibleDate(token.expiresAt) : 'Never'}</p>
+                <p className={`${styles.meta} tabular-nums`}>Spend limit · {token.spendLimit === null ? 'No limit' : rupees(token.spendLimit)}</p>
+              </div>
+              <div className={styles.tokenActions}>
+                <span className={`${styles.state} tabular-nums`} data-state={state}>{state}</span>
+                {!token.revokedAt && <button className={styles.secondary} type="button"
+                  aria-label={`Revoke ${token.label}`} disabled={busy} onClick={() => void revoke(token)}>Revoke</button>}
+              </div>
+            </article>;
+          })}
+        </section>
+        <section className={`${styles.card} ${styles.setup}`} aria-labelledby="setup-title">
+          <h2 id="setup-title">Quick setup</h2>
+          <div className={styles.setupTabs} role="group" aria-label="MCP client configuration">
+            {snippets.map(({ name }, index) => <button type="button" key={name} aria-pressed={index === client} onClick={() => setClient(index)}>{name}</button>)}
+          </div>
+          <div className={styles.config}>
+            <div className={styles.configHeader}>
+              <code className={styles.meta}>{snippet.location}</code>
+              <button type="button" className={styles.secondary} onClick={() => void copy(snippet.text, `${snippet.name} setup`)}>Copy config</button>
+            </div>
+            <pre><code>{snippet.text}</code></pre>
+          </div>
+          <p className={styles.meta}>Replace <code>&lt;YOUR_TOKEN&gt;</code> with your token. MCP calls use your saved safety profile.</p>
+        </section>
+      </div>
+      <section className={`${styles.card} ${styles.audit}`}>
+        <div className={styles.auditHeader}>
+          <h2 id="recent-tool-activity">Audit log</h2>
+          {data && <span className={`${styles.meta} tabular-nums`}>{data.recentActivity.length} recent calls</span>}
+        </div>
+        {data?.recentActivity.length === 0 && <p className={styles.meta}>No tool calls yet.</p>}
+        {!!data?.recentActivity.length && <div className={styles.auditScroll} tabIndex={0} role="region" aria-labelledby="recent-tool-activity">
+          <table className="tabular-nums" aria-labelledby="recent-tool-activity">
+            <thead><tr>{['Timestamp', 'Token', 'Tool', 'Outcome', 'Reason code', 'Duration'].map((label) =>
+              <th key={label} scope="col">{label}</th>)}</tr></thead>
+            <tbody>{data.recentActivity.map((entry) => <tr key={entry.id}>
+              <td><time dateTime={entry.at}>{visibleDate(entry.at)}</time></td>
+              <td>{entry.tokenId ? tokenNames.get(entry.tokenId) ?? 'Unavailable' : '—'}</td>
+              <td><code>{entry.tool}</code></td>
+              <td><span className={styles.outcome} data-outcome={entry.outcome}>{entry.outcome}</span></td>
+              <td>{entry.reasonCode ?? '—'}</td>
+              <td>{entry.durationMs} ms</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
+      </section>
     </section>
-    <section className="form-panel">
-      <h2>MCP client setup</h2>
-      <p>Replace <code>&lt;YOUR_TOKEN&gt;</code> with your token in the client setup you use.</p>
-      {clientSnippets(endpoint).map(({ name, location, text }) => <details key={name} style={{ marginBlock: 14 }}>
-        <summary>{name}</summary>
-        <p className="hint">{location}</p>
-        <pre style={codeStyle}><code>{text}</code></pre>
-        <button type="button" className="button secondary" onClick={() => void copy(text, `${name} setup`)}>Copy {name} setup</button>
-      </details>)}
-    </section>
-    <section className="form-panel" style={{ minWidth: 0 }}>
-      <h2 id="recent-tool-activity">Recent tool activity</h2>
-      {data?.recentActivity.length === 0 && <p>No tool calls yet.</p>}
-      {!!data?.recentActivity.length && <div style={{ overflowX: 'auto' }} tabIndex={0} role="region" aria-labelledby="recent-tool-activity">
-        <table style={{ width: '100%', borderCollapse: 'collapse' }} aria-labelledby="recent-tool-activity">
-          <thead><tr>{['Timestamp', 'Tool', 'Outcome', 'Reason code', 'Duration'].map((label) =>
-            <th key={label} scope="col" style={cellStyle}>{label}</th>)}</tr></thead>
-          <tbody>{data.recentActivity.map((entry) => <tr key={entry.id}>
-            <td style={cellStyle}><time dateTime={entry.at}>{visibleDate(entry.at)}</time></td>
-            <td style={cellStyle}><code>{entry.tool}</code></td>
-            <td style={cellStyle}><span style={badgeStyle(entry.outcome === 'ok' ? 'var(--accent)' : '#ffe1a1')}>{entry.outcome}</span></td>
-            <td style={cellStyle}>{entry.reasonCode ?? '—'}</td>
-            <td style={cellStyle}>{entry.durationMs} ms</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-    </section>
-  </section>;
+  );
 }

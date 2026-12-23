@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { PreviewPayload } from '@/agent/genie';
+import { TwiggyMark } from '@/components/brand/TwiggyMark';
 import LiveCartPanel, { rupees } from './LiveCartPanel';
 import type { ActiveConstraints, CartSnapshot } from './LiveCartPanel';
 import PreviewApprovalCard from './PreviewApprovalCard';
@@ -56,10 +57,10 @@ const actionText: Record<ChatAction, string> = {
   confirm: 'Confirm order', confirm_high_value: 'Confirm high-value order', reject: 'Cancel preview',
 };
 const prompts = [
-  'Order something spicy under ₹300 that arrives in 30 minutes, no peanuts',
-  'Show me vegetarian dishes under ₹250',
-  'Add a peanut dish to my cart',
-  'Preview my order',
+  { label: 'Spicy, no peanuts', text: 'Order something spicy under ₹300 that arrives in 30 minutes, no peanuts' },
+  { label: <>Veg under <span className="tabular-nums">₹250</span></>, text: 'Show me vegetarian dishes under ₹250' },
+  { label: 'Try a peanut dish', text: 'Add a peanut dish to my cart' },
+  { label: 'Preview my order', text: 'Preview my order' },
 ];
 const emptyConstraints = { excludedAllergens: [], maxEtaMinutes: null };
 const eventTypes = new Set(['session', 'trace', 'preview', 'cart', 'delta', 'done', 'error']);
@@ -295,18 +296,28 @@ export default function GenieChatClient() {
     cart, constraints: session ?? emptyConstraints, busy: locked,
     onRemove: removeFromCart, onClear: () => removeFromCart(),
   };
+  const latestProvider = messages.findLast(({ provider }) => provider !== undefined);
 
   return (
     <section className={styles.workspace} aria-labelledby="chat-title">
-      <header className={styles.chatHeader}>
-        <div><h1 id="chat-title">Chat with Genie</h1><p>Find something good and review your order before it’s placed.</p></div>
-        <button type="button" className="button secondary" disabled={busy !== null} onClick={() => {
-          setDraft('');
-          startWork('starting', (signal) => load(null, signal));
-        }}>New Chat</button>
-      </header>
+      <h1 className={styles.srOnly} id="chat-title">Chat with Genie</h1>
       <div className={styles.layout}>
         <section className={styles.conversation} aria-label="Conversation">
+          <header className={styles.chatHeader}>
+            <span className={styles.connection} data-provider={latestProvider?.provider}
+              role="status" title={latestProvider?.fallbackReason}>
+              {latestProvider?.provider ? providers[latestProvider.provider] : busy === 'starting' ? 'Connecting…' : 'Genie'}
+            </span>
+            <div className={styles.chatActions}>
+              <button type="button" className={`${styles.quietButton} ${styles.mobileCart}`} onClick={() => cartDialog.current?.showModal()}>
+                View cart <span className="tabular-nums">{rupees(cart?.total ?? 0)}</span>
+              </button>
+              <button type="button" className={styles.quietButton} disabled={busy !== null} onClick={() => {
+                setDraft('');
+                startWork('starting', (signal) => load(null, signal));
+              }}>New chat</button>
+            </div>
+          </header>
           <div className={styles.log} role="log" aria-label="Conversation messages" aria-live="polite"
             aria-busy={busy === 'turn'} ref={log} tabIndex={0}
             onScroll={(event) => {
@@ -314,12 +325,13 @@ export default function GenieChatClient() {
               pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 70;
             }}>
             {!messages.length && !pending && <div className={styles.empty}>
-              <span aria-hidden="true" className={styles.emptyMark}>g.</span>
+              <TwiggyMark decorative size={28} className={styles.emptyMark} />
               <h2>{busy === 'starting' ? 'Loading your chat…' : 'What sounds good?'}</h2>
               {busy !== 'starting' && <p>Ask for a dish, set a budget, or tell Genie what to avoid.</p>}
             </div>}
             {messages.map((message) => {
               const live = streamKey === message.key;
+              const city = cart?.restaurant && cart.restaurant.id === message.preview?.restaurant.id ? cart.restaurant.city : undefined;
               if (message.role === 'assistant' && !message.content && !message.trace.length && !message.preview && !live) return null;
               return (
                 <article key={message.key} className={styles.message} data-role={message.role}>
@@ -329,53 +341,53 @@ export default function GenieChatClient() {
                       {providers[message.provider]}
                     </span>}
                   </header>
-                  {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} {...previewActions} />
-                    : message.content ? <p className={styles.messageText}>{message.role === 'assistant' ? message.content.split(/(Order [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi).map((part, index) => /^Order [0-9a-f-]{36}$/i.test(part) ? <Link key={index} href={`/orders/${part.slice(6)}`}>{part}</Link> : part) : message.content}</p>
-                    : live ? <p className={styles.muted}>Working on it…</p> : null}
                   <ToolTraceList trace={message.trace} live={live} />
+                  {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} city={city} {...previewActions} />
+                    : message.content ? <p className={styles.messageText}>{message.content.split(/(Order [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|₹\s?\d[\d,]*\d|₹\s?\d|\b\d+\s*(?:minutes?|mins?|ms)\b)/gi).map((part, index) => {
+                      if (message.role === 'assistant' && /^Order [0-9a-f-]{36}$/i.test(part)) {
+                        return <Link key={index} href={`/orders/${part.slice(6)}`}>{part}</Link>;
+                      }
+                      if (/^(₹|\d+\s*(?:minutes?|mins?|ms)\b)/i.test(part)) {
+                        return <span key={index} className="tabular-nums">{part}</span>;
+                      }
+                      return part;
+                    })}</p>
+                    : live ? <p className={styles.muted}>Working on it…</p> : null}
                 </article>
               );
             })}
             {pending && !inlinePreview && <PreviewApprovalCard preview={null} pending={pending} {...previewActions} />}
           </div>
           <form onSubmit={onSubmit} className={styles.composer}>
-            {error && <div className={`notice error ${styles.error}`} role="alert">
+            {error && <div className={styles.error} role="alert">
               {error}
               {retry && <button type="button" className={styles.quietButton} disabled={busy !== null}
                 onClick={() => startWork('turn', async (signal) => { await send(retry, signal); })}>Retry request</button>}
               {!session && <button type="button" className={styles.quietButton} disabled={busy !== null}
                 onClick={() => startWork('starting', (signal) => load(rememberedSession(), signal))}>Reload chat</button>}
             </div>}
-            <label htmlFor="genie-message">Message Genie</label>
+            <ul className={styles.promptList} aria-label="Things to try">
+              {prompts.map(({ label, text }) => <li key={text}>
+                <button type="button" onClick={() => submitMessage(text)} disabled={locked} title={text}>{label}</button>
+              </li>)}
+            </ul>
+            <label className={styles.srOnly} htmlFor="genie-message">Message Genie</label>
             <div className={styles.composerInput}>
               <textarea id="genie-message" rows={2} maxLength={2000} value={draft} disabled={locked}
-                placeholder="e.g. Find something spicy under ₹300"
+                placeholder="Ask Genie for a dish or set a budget"
                 onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKey} />
-              <button type="submit" className="button" disabled={locked || !draft.trim()}>Send <span aria-hidden="true">↑</span></button>
+              <button type="submit" className={styles.primaryButton} disabled={locked || !draft.trim()}>Send</button>
             </div>
             <p className={styles.composerHint} role="status">{busy === 'cart' ? 'Updating cart…' :
               busy === 'turn' ? 'Genie is working…' : 'Enter to send · Shift + Enter for a new line'}</p>
           </form>
         </section>
-        <aside className={styles.sidebar} aria-label="Cart and suggestions">
-          <div className={styles.desktopCart}><LiveCartPanel {...cartProps} /></div>
-          <section className={styles.sidebarCard} aria-label="Things to try">
-            <h2>Things to try</h2>
-            <ul className={styles.promptList}>
-              {prompts.map((prompt) => <li key={prompt}>
-                <button type="button" onClick={() => submitMessage(prompt)} disabled={locked}>
-                  <span>{prompt}</span><span aria-hidden="true">↗</span>
-                </button>
-              </li>)}
-            </ul>
-          </section>
+        <aside className={styles.sidebar} aria-label="Cart">
+          <LiveCartPanel {...cartProps} />
         </aside>
       </div>
-      <button type="button" className={`button ${styles.mobileCart}`} onClick={() => cartDialog.current?.showModal()}>
-        View cart <span>{rupees(cart?.total ?? 0)}</span>
-      </button>
       <dialog ref={cartDialog} className={styles.cartDialog} aria-label="Cart details">
-        <form method="dialog" className={styles.dialogClose}><button type="submit" className="button secondary">Close cart</button></form>
+        <form method="dialog" className={styles.dialogClose}><button type="submit" className={styles.secondaryButton}>Close cart</button></form>
         <LiveCartPanel {...cartProps} />
       </dialog>
     </section>

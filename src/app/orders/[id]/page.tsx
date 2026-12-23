@@ -12,7 +12,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!z.uuid().safeParse(id).success) notFound();
   try {
     const order = await getOrder(user.userId, id);
-    return <OrderTrackerClient initial={{
+    return <OrderTrackerClient key={id} observedAt={Date.now()} initial={{
       ...order, placedAt: order.placedAt.toISOString(),
       timeline: order.timeline.map((event) => ({ ...event, at: event.at.toISOString() })),
     }} />;

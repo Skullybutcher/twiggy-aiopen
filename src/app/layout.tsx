@@ -1,6 +1,27 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import { IBM_Plex_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { Navbar } from '@/components/Navbar';
 import './globals.css';
+
+const sans = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-sans',
+});
+
+const mono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500'],
+  variable: '--font-mono',
+});
+
+const initializeTheme = `
+  var theme = 'dark';
+  try {
+    if (localStorage.getItem('twiggy-theme') === 'light') theme = 'light';
+  } catch {}
+  document.documentElement.dataset.theme = theme;
+`;
 
 export const metadata: Metadata = {
   title: { default: 'Twiggy Genie', template: '%s | Twiggy Genie' },
@@ -9,13 +30,13 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: initializeTheme }} />
+      </head>
       <body>
         <a className="skip-link" href="#main">Skip to content</a>
-        <header className="site-header">
-          <Link className="brand" href="/" aria-label="Twiggy Genie home"><span className="brand-mark" aria-hidden="true">t.</span>Twiggy <span className="brand-light">Genie</span></Link>
-          <nav aria-label="Main navigation"><Link href="/restaurants">Restaurants</Link><Link href="/chat">Chat</Link><Link href="/orders">Orders</Link><Link href="/login">Log in</Link><Link href="/signup">Sign up</Link><Link href="/profile">Profile</Link><Link href="/tokens">Tokens</Link></nav>
-        </header>
+        <Navbar />
         <main id="main" tabIndex={-1}>{children}</main>
         <footer className="site-footer"><span>Twiggy Genie</span><span>Good food starts with you.</span></footer>
       </body>

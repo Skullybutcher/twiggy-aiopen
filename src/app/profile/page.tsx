@@ -6,5 +6,5 @@ import { getSessionUser } from '@/services/auth';
 export default async function ProfilePage() {
   const user = await getSessionUser(new Request('http://localhost/profile', { headers: await headers() }));
   if (!user) redirect('/login');
-  return <ProfileClient />;
+  return <ProfileClient email={user.email} />;
 }
