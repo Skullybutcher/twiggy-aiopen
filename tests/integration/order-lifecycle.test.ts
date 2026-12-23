@@ -7,7 +7,7 @@ import { getDb } from '@/db';
 import { orderEvents, orderItems, orders, users } from '@/db/schema';
 import { signup } from '@/services/auth';
 import { createApiToken } from '@/services/tokens';
-import { cancelOrder, getOrder, OrderNotCancellableError, parseSimSpeed } from '@/services/orders';
+import { cancelOrder, getOrder, listOrders, OrderNotCancellableError, parseSimSpeed } from '@/services/orders';
 import { GET } from '@/app/api/orders/[id]/route';
 import { GET as list } from '@/app/api/orders/route';
 import { GET as events } from '@/app/api/orders/[id]/events/route';
@@ -49,6 +49,23 @@ function context(id: string) { return { params: Promise.resolve({ id }) }; }
 
 // Fixture setup and cleanup are deliberately direct DB writes: placement is not implemented yet.
 describe('owned order reads and lifecycle cancellation with Neon', () => {
+  it('uses the stored order and promised ETA without writing unchanged transitions', async () => {
+    const db = getDb();
+    const execute = vi.spyOn(db, 'execute');
+    const update = vi.spyOn(db, 'update');
+    try {
+      const result = await listOrders(a.user.id, at(30));
+      expect(result.orders).toContainEqual(expect.objectContaining({
+        id: orderA, status: 'PLACED', itemCount: 1, etaRemainingMinutes: 10,
+      }));
+      expect(execute).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      execute.mockRestore();
+      update.mockRestore();
+    }
+  }, 30000);
+
   it('scopes listing and event streams to the authenticated owner', async () => {
     expect((await list(request('', 'GET', 'none'))).status).toBe(401);
     expect((await events(request(orderA, 'GET', 'none'), context(orderA))).status).toBe(401);

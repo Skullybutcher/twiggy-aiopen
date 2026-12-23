@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { PreviewPayload } from '@/agent/genie';
+import { useOrderEvents } from '@/components/orders/useOrderEvents';
 import LiveCartPanel, { rupees } from './LiveCartPanel';
 import type { ActiveConstraints, CartSnapshot } from './LiveCartPanel';
 import PreviewApprovalCard from './PreviewApprovalCard';
@@ -27,6 +28,7 @@ interface Message {
   provider?: Provider;
   fallbackReason?: string;
   preview?: PreviewPayload;
+  placedOrderId?: string;
 }
 interface SavedMessage extends Omit<Message, 'key' | 'trace'> {
   id: string;
@@ -45,7 +47,7 @@ type EventPayloads = {
   preview: PreviewPayload;
   cart: CartSnapshot;
   delta: { text: string };
-  done: { provider: Provider; messageId: string; fallbackReason?: string };
+  done: { provider: Provider; messageId: string; fallbackReason?: string; placedOrderId?: string };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -63,6 +65,14 @@ const prompts = [
 ];
 const emptyConstraints = { excludedAllergens: [], maxEtaMinutes: null };
 const eventTypes = new Set(['session', 'trace', 'preview', 'cart', 'delta', 'done', 'error']);
+
+function placementId(message: Message): string | undefined {
+  if (message.role !== 'assistant') return;
+  if (message.placedOrderId) return message.placedOrderId;
+  // Older server replies carry the placement trace and a deterministic order link.
+  if (!message.trace.some(({ tool, status }) => tool === 'place_order' && status === 'ok')) return;
+  return /^Order ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}): /i.exec(message.content)?.[1];
+}
 
 function rememberSession(id: string) {
   try { sessionStorage.setItem(sessionKey, id); } catch { /* The URL is sufficient if storage is unavailable. */ }
@@ -229,6 +239,7 @@ export default function GenieChatClient() {
           case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
           case 'done': updateAssistant((entry) => ({
             ...entry, provider: event.data.provider, fallbackReason: event.data.fallbackReason,
+            placedOrderId: event.data.placedOrderId,
           })); break;
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
@@ -296,6 +307,10 @@ export default function GenieChatClient() {
     onRemove: removeFromCart, onClear: () => removeFromCart(),
   };
 
+  const latestPlacement = messages.findLast((message) => placementId(message) !== undefined);
+  const activeOrderId = latestPlacement ? placementId(latestPlacement) ?? null : null;
+  const tracking = useOrderEvents(activeOrderId);
+
   return (
     <section className={styles.workspace} aria-labelledby="chat-title">
       <header className={styles.chatHeader}>
@@ -332,6 +347,16 @@ export default function GenieChatClient() {
                   {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} {...previewActions} />
                     : message.content ? <p className={styles.messageText}>{message.role === 'assistant' ? message.content.split(/(Order [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi).map((part, index) => /^Order [0-9a-f-]{36}$/i.test(part) ? <Link key={index} href={`/orders/${part.slice(6)}`}>{part}</Link> : part) : message.content}</p>
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
+                  {message.key === latestPlacement?.key && activeOrderId && (
+                    <p className={styles.muted} role="status">
+                      {tracking.order ? <>
+                        <strong>{tracking.order.status.replaceAll('_', ' ')}</strong>
+                        {!tracking.terminal && ' · ' + tracking.order.etaRemainingMinutes + ' min remaining'}
+                        {tracking.connection === 'reconnecting' && ' · Reconnecting'}
+                      </> : tracking.connection === 'reconnecting' ? 'Reconnecting to order tracking' : 'Connecting to order tracking'}
+                      {' · '}<Link href={'/orders/' + activeOrderId}>View order</Link>
+                    </p>
+                  )}
                   <ToolTraceList trace={message.trace} live={live} />
                 </article>
               );

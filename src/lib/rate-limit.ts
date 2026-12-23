@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 
 const windowMs = 60_000;
-const limits = { login: 20, signup: 20, eval: 60, chat: 60 };
+const limits = { login: 20, signup: 20, eval: 60, chat: 60, demo: 10 };
 type Scope = keyof typeof limits;
 
 // Each serverless instance has its own counters. Use Upstash or Redis for strict

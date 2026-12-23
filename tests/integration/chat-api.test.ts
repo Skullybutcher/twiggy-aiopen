@@ -105,10 +105,15 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     }));
     expect(placed.reply).toMatch(/PLACED/);
     expect(placed.reply).toContain('₹343');
+    const placedOrderId = placed.data('done').placedOrderId;
+    expect(placedOrderId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(placed.reply).toContain(placedOrderId);
     expect(await countOrders(0)).toBe(1);
     const data = await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(0) }));
     expect(await data.json()).toMatchObject({
-      session: { sessionId, pendingConfirmation: null }, messages: expect.any(Array), cart: { items: [], total: 0 },
+      session: { sessionId, pendingConfirmation: null },
+      messages: expect.arrayContaining([expect.objectContaining({ role: 'assistant', placedOrderId })]),
+      cart: { items: [], total: 0 },
     });
     expect((await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(1) }))).status).toBe(404);
     expect(await getDb().$count(auditLog, and(eq(auditLog.userId, accounts[0].user.id), eq(auditLog.tool, 'place_order')))).toBe(1);

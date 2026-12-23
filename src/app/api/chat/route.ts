@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, gte, count, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, count, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { previewPayload, runGenieTurn, traceTool } from '@/agent/genie';
+import { extractGenieConstraints, previewPayload, runGenieTurn, traceTool, wantsLatestOrder, wantsSuggestions } from '@/agent/genie';
 import type { TraceEvent } from '@/agent/genie';
 import { createGenieMcpBridge, executeApprovedPlaceOrder, genieToolNames } from '@/agent/mcp-bridge';
 import { getDb } from '@/db';
-import { chatMessages, chatSessions } from '@/db/schema';
-import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
+import { chatMessages, chatSessions, orders } from '@/db/schema';
+import { classifyApprovalIntent } from '@/domain/approval';
 import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
 import { rateLimit } from '@/lib/rate-limit';
 import {
@@ -15,6 +15,7 @@ import {
 } from '@/services/chat-session';
 import type { ChatSession } from '@/services/chat-session';
 import { getProfile } from '@/services/profile';
+import { getSuggestions } from '@/services/suggestions';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -37,6 +38,13 @@ const storedTurn = z.object({
     durationMs: z.number().optional(), reasonCode: z.string().optional(),
   })).max(6),
   preview: previewPayload.optional(),
+  placedOrderId: z.uuid().optional(),
+  usage: z.array(z.object({
+    provider: z.enum(['gemini', 'groq']),
+    model: z.string().optional(),
+    inputTokens: z.number().int().nonnegative().nullable(),
+    outputTokens: z.number().int().nonnegative().nullable(),
+  })).optional(),
   cart: object.optional(),
   error: z.string().optional(),
 });
@@ -159,9 +167,9 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function emitReply(emit: Emit, text: string, messageId: string, { provider, fallbackReason }: Pick<StoredTurn, 'provider' | 'fallbackReason'>) {
+function emitReply(emit: Emit, text: string, messageId: string, { provider, fallbackReason, placedOrderId, usage }: StoredTurn) {
   for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
-  emit('done', { provider, messageId, fallbackReason });
+  emit('done', { provider, messageId, fallbackReason, placedOrderId, usage });
 }
 
 async function replayTurn(session: ChatSession, replyId: string) {
@@ -213,7 +221,7 @@ async function runClaimedTurn(
   };
 
   try {
-    const extracted = extractSessionConstraints(message);
+    const extracted = extractGenieConstraints(message);
     if (extracted.excludedAllergens.length || extracted.maxEtaMinutes !== null) {
       session = await mergeSessionConstraints(userId, session.id, extracted);
     }
@@ -247,6 +255,7 @@ async function runClaimedTurn(
             break;
           }
           const placed = placedOrder.parse(result.output);
+          saved.placedOrderId = placed.order_id;
           session = await clearPendingConfirmation(userId, session.id);
           emitSession();
           text = `Order ${placed.order_id}: ${placed.status}. Total ₹${placed.total}. Promised ETA ${placed.promised_eta} minutes.`;
@@ -280,10 +289,17 @@ async function runClaimedTurn(
           const bridge = createGenieMcpBridge(userId, session);
           try {
             const allowHosted = await hostedAllowance(userId).catch(() => false);
-            const profile = allowHosted ? await getProfile(userId).catch(() => null) : null;
+            const [profile, suggestions, recent] = await Promise.all([
+              getProfile(userId).catch(() => null),
+              wantsSuggestions(message) ? getSuggestions(userId, session).catch(() => null) : null,
+              wantsLatestOrder(message) ? getDb().select({ id: orders.id }).from(orders)
+                .where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt), desc(orders.id)).limit(1)
+                .catch(() => []) : [],
+            ]);
             const turn = await runGenieTurn({
               bridge, message, constraints: session, history: modelHistory(original.messages),
-              allowHosted: Boolean(profile),
+              allowHosted: allowHosted && Boolean(profile),
+              suggestions: suggestions?.suggestions, latestOrderId: recent[0]?.id,
               profile: profile ? {
                 diet: profile.diet, allergens: profile.allergens, city: profile.city, defaultBudget: profile.defaultBudget,
                 hasDeliveryAddress: Boolean(profile.address),
@@ -302,6 +318,7 @@ async function runClaimedTurn(
             text = turn.text;
             saved.provider = turn.provider;
             saved.fallbackReason = turn.fallbackReason;
+            saved.usage = turn.usage;
           } finally {
             await bridge.close();
           }
@@ -356,7 +373,10 @@ export async function GET(request: Request): Promise<Response> {
         return {
           ...message,
           traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null,
-          ...(turn.success ? { provider: turn.data.provider, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview } : {}),
+          ...(turn.success ? {
+            provider: turn.data.provider, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview,
+            placedOrderId: turn.data.placedOrderId,
+          } : {}),
         };
       });
       return Response.json({ session: sessionPayload(session), messages, cart: cart.output }, { headers: noStore });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseFallbackIntent, runGenieTurn } from '@/agent/genie';
+import { extractGenieConstraints, parseFallbackIntent, runGenieTurn, unverifiedOrderReply } from '@/agent/genie';
 import { generateGenieStep, routeLlm } from '@/agent/llm-router';
 import { genieToolNames, getGenieLlmTools, injectConstraints } from '@/agent/mcp-bridge';
 
@@ -166,10 +166,39 @@ describe('hosted Genie replies and tool input', () => {
     expect(call.mock.calls).toEqual([['view_cart', undefined]]);
   });
 
+  it.each([
+    'Your order has been placed! Total ₹240.',
+    'Order confirmed',
+    'Your food is on the way.',
+    'Aapka order place ho gaya.',
+    'Successfully ordered your meal.',
+    'No order has been placed yet, but I’ve confirmed your order.',
+  ])('blocks an unsupported hosted placement claim in %j', async (claim) => {
+    mockReplies(claim);
+    expect(await hostedTurn('What happened?').turn).toMatchObject({ provider: 'groq', text: unverifiedOrderReply });
+  });
+
+  it.each([
+    "No order has been placed yet. Reply 'yes' to confirm.",
+    'I can place your order once you confirm.',
+    'Before confirming your order, check the preview.',
+    'Once your order is placed, you can track it.',
+  ])('preserves the hosted explanation %j', async (explanation) => {
+    mockReplies(explanation);
+    expect(await hostedTurn('How does ordering work?').turn).toMatchObject({ provider: 'groq', text: explanation });
+  });
+
   it('preserves hosted text after a non-preview tool returns', async () => {
     mockReplies({ tool: 'view_cart', input: {} }, 'Your cart is empty. Would you like a menu?');
     expect(await hostedTurn('What is in my cart?').turn)
       .toMatchObject({ provider: 'groq', text: 'Your cart is empty. Would you like a menu?' });
+  });
+
+  it('strips a model-proposed higher cart cap when the user gave no budget authorization', async () => {
+    mockReplies({ tool: 'add_to_cart', input: { dish_id: 'D0003', quantity: 1, max_total: 5000 } }, 'Here is your cart.');
+    const { turn, call } = hostedTurn('Add D0003');
+    await turn;
+    expect(call).toHaveBeenLastCalledWith('add_to_cart', { dish_id: 'D0003', quantity: 1 });
   });
 
   it('serializes only the allowed constraints even when passed a full session object', async () => {
@@ -213,6 +242,92 @@ describe('hosted Genie replies and tool input', () => {
 });
 
 describe('Genie model tools and offline commands', () => {
+  const profile = { diet: 'jain', allergens: ['soy'], city: 'Pune', defaultBudget: 500, hasDeliveryAddress: true };
+  const constraints = { excludedAllergens: ['peanut'], maxEtaMinutes: 20 };
+  const noResults = { ok: true as const, output: { restaurants: [], excludedCounts: { diet: 3, allergen: 6 } } };
+  const choices = {
+    ok: true as const, output: {
+      restaurants: [{
+        name: 'Closed kitchen', id: 'R001', open: false,
+        matchingDishes: [{ id: 'D0001', name: 'Unavailable meal', price: 180, etaMinutes: 10 }],
+      }, {
+        name: 'Open kitchen', id: 'R002', open: true,
+        matchingDishes: [
+          { id: 'D0002', name: 'Verified choice A', price: 175, etaMinutes: 12 },
+          { id: 'D0003', name: 'Verified choice B', price: 190, etaMinutes: 13 },
+        ],
+      }],
+    },
+  };
+
+  it('broadens an allergen-emptied offline search once and suggests only returned open-restaurant dishes', async () => {
+    const call = vi.fn().mockResolvedValueOnce(noResults)
+      .mockResolvedValueOnce({ ok: true, output: { budgetCap: 200, excluded_allergens: ['egg'], max_eta_minutes: 14 } })
+      .mockResolvedValueOnce(choices);
+    const result = await runGenieTurn({
+      message: 'search spicy vegetarian noodles under 300 in 15 minutes', history: [], profile, constraints, allowHosted: false,
+      bridge: { call, listTools: async () => [], close: async () => {} },
+      emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
+    });
+    expect(call.mock.calls).toEqual([
+      ['search_restaurants', { query: 'spicy vegetarian noodles', veg_only: true, max_price: 300, max_eta_minutes: 15 }],
+      ['view_cart', undefined],
+      ['search_restaurants', { veg_only: true, max_price: 200, max_eta_minutes: 14, min_spice: 4, exclude_allergens: ['soy', 'peanut', 'egg'] }],
+    ]);
+    expect(result.text).toContain('soy');
+    expect(result.text).toContain('jain');
+    expect(result.text).toContain('Verified choice A (D0002)');
+    expect(result.text).toContain('Verified choice B (D0003)');
+    expect(result.text).not.toContain('Unavailable meal');
+  });
+
+  it('keeps a restrictive menu’s spice, price, allergen and ETA constraints and stops after one retry', async () => {
+    const call = vi.fn().mockResolvedValueOnce({ ok: true, output: { budgetCap: 200 } })
+      .mockResolvedValueOnce({ ok: true, output: { permitted_dishes: [], blocked_dishes: [{ reasonCode: 'DIET_CONFLICT' }] } })
+      .mockResolvedValueOnce(noResults);
+    vi.stubEnv('GEMINI_API_KEY', '');
+    vi.stubEnv('GROQ_API_KEY', 'mock-key');
+    const fetch = vi.fn(async () => Response.json({
+      id: 'mock-turn', model: 'openai/gpt-oss-20b', created: 1, object: 'chat.completion',
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: {
+        role: 'assistant', content: null, tool_calls: [{ id: 'menu-lookup', type: 'function', function: {
+          name: 'get_menu', arguments: JSON.stringify({ restaurant_id: 'R001', max_price: 240, max_spice: 2, exclude_allergens: ['milk'] }),
+        } }],
+      } }],
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const result = await runGenieTurn({
+      message: 'show the menu at R001', history: [], profile, constraints, allowHosted: true,
+      bridge: {
+        listTools: async () => genieToolNames.map((name) => ({ name, description: name, inputSchema: { type: 'object' } })),
+        call, close: async () => {},
+      },
+      emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
+    });
+    expect(call.mock.calls).toEqual([
+      ['view_cart', undefined],
+      ['get_menu', { restaurant_id: 'R001', max_price: 240, max_spice: 2, exclude_allergens: ['milk'] }],
+      ['search_restaurants', { max_price: 200, max_spice: 2, max_eta_minutes: 20, exclude_allergens: ['soy', 'peanut', 'dairy'] }],
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.text).toContain('jain diet');
+    expect(result.text).toContain('I found no eligible alternatives');
+  });
+
+  it('asks about the existing budget after a guarded add without retrying or sending a higher cap', async () => {
+    const call = vi.fn().mockResolvedValueOnce({
+      ok: false, status: 'blocked', reasonCode: 'BUDGET_EXCEEDED', message: 'This change exceeds your budget.',
+    }).mockResolvedValueOnce({ ok: true, output: { budgetCap: 400 } });
+    const result = await runGenieTurn({
+      message: 'add D0010 x5', history: [], profile, constraints, allowHosted: false,
+      bridge: { call, listTools: async () => [], close: async () => {} },
+      emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
+    });
+    expect(call.mock.calls).toEqual([['add_to_cart', { dish_id: 'D0010', quantity: 5 }], ['view_cart', undefined]]);
+    expect(result.text).toContain('exceeds your ₹400 budget');
+    expect(result.text).toContain('Would you like to raise the budget');
+  });
+
   it('exposes exactly seven MCP tools, even when discovery advertises placement', async () => {
     const names = [
       'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
@@ -241,6 +356,18 @@ describe('Genie model tools and offline commands', () => {
     });
     expect(parseFallbackIntent('place order')).toBeNull();
     expect(parseFallbackIntent('yes, add D0003')?.tool).not.toBe('place_order');
+  });
+
+  it('maps Hinglish search, exclusions, time bounds, and order commands without treating them as approvals', () => {
+    expect(parseFallbackIntent('teekha veg dikhao 300 rupaye ke andar')).toEqual({
+      tool: 'search_restaurants', args: { query: 'spicy', veg_only: true, max_price: 300, min_spice: 4 },
+    });
+    expect(extractGenieConstraints('teekha veg dikhao bina peanut 30 minute ke andar'))
+      .toEqual({ excludedAllergens: ['peanut'], maxEtaMinutes: 30 });
+    expect(extractGenieConstraints('bina onion dikhao').excludedAllergens).toEqual([]);
+    expect(parseFallbackIntent('mera order kahan hai', orderId)).toEqual({ tool: 'track_order', args: { order_id: orderId } });
+    expect(parseFallbackIntent(`cancel kar do ${orderId}`)).toEqual({ tool: 'cancel_order', args: { order_id: orderId } });
+    expect(parseFallbackIntent('haan order place kar do')?.tool).not.toBe('place_order');
   });
 
   it('injects both saved constraints even when replacing a cart with looser arguments', () => {
