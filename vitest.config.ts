@@ -9,8 +9,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    // Integration suites share Neon; serialize files while preserving in-test races.
-    fileParallelism: false,
+    globalSetup: './tests/neon-setup.ts',
+    maxWorkers: 2,
+    retry: { count: 1, condition: /fetch failed|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|Connect Timeout/i },
     include: ['tests/**/*.test.ts'],
   },
 });

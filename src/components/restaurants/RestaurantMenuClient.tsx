@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { rupees } from '@/components/chat/LiveCartPanel';
 import type { CartSnapshot } from '@/components/chat/LiveCartPanel';
+import { previewCartQuantity } from '@/components/cart-preview';
 import type { getRestaurantMenu } from '@/services/search';
 import { profileReadout, useRestaurantProfile } from './restaurantPresentation';
 import styles from './restaurants.module.css';
@@ -77,11 +78,19 @@ export default function RestaurantMenuClient({ id }: { id: string }) {
   }, [id, attempt]);
 
   async function changeCart(change: Change, replaceCart = false) {
-    if (mutationInFlight.current) return;
+    if (mutationInFlight.current || !cart || !menu) return;
     mutationInFlight.current = true;
     setBusy(true);
     setProblem(null);
     const { dishId, quantity, method } = change;
+    const previous = cart;
+    const dish = menu.permittedDishes.find((entry) => entry.id === dishId);
+    const sameRestaurant = !cart.restaurant || cart.restaurant.id === menu.restaurant.id;
+    if (sameRestaurant || replaceCart || method === 'DELETE') {
+      setCart(previewCartQuantity(cart, dishId, quantity, dish ? {
+        restaurant: menu.restaurant, name: dish.name, unitPrice: dish.price,
+      } : undefined, replaceCart && !sameRestaurant));
+    }
     try {
       const response = await fetch(method === 'DELETE' ? `/api/cart?dishId=${encodeURIComponent(dishId)}` : '/api/cart',
         method === 'DELETE' ? { method } : {
@@ -93,6 +102,7 @@ export default function RestaurantMenuClient({ id }: { id: string }) {
         setCart(await response.json());
         return;
       }
+      setCart(previous);
       const body = await response.json().catch(() => null);
       if (response.status === 422 && typeof body?.error?.message === 'string') {
         const { message, reasonCode } = body.error;
@@ -105,6 +115,7 @@ export default function RestaurantMenuClient({ id }: { id: string }) {
         setProblem({ message: response.status === 409 ? 'The cart changed. Check the current quantities and try again.' : 'Couldn’t update your cart. Please try again.' });
       }
     } catch {
+      setCart(previous);
       setProblem({ message: 'Couldn’t confirm the cart update. Reload the page to check your cart.' });
     } finally {
       mutationInFlight.current = false;

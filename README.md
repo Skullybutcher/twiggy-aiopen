@@ -25,6 +25,8 @@ Use **Node.js 24** (also pinned in .nvmrc and package.json), npm, and a dedicate
 
 Create `.env.local` at the repository root and fill in the database URL. The model keys are optional. Leave both blank to use the deterministic offline parser.
 
+Copy the pooled Neon connection string (the hostname contains `-pooler`) for `DATABASE_URL`. The app uses Neon HTTP for queries and atomic SQL. The integration suite also runs against Neon and prewarms it once before workers start.
+
 ```dotenv
 DATABASE_URL=<NEON_POSTGRES_CONNECTION_STRING>
 GEMINI_API_KEY=

@@ -15,6 +15,7 @@ import {
 } from '@/services/chat-session';
 import type { ChatSession } from '@/services/chat-session';
 import { getProfile } from '@/services/profile';
+import { resolveNamedOrder } from '@/services/named-order';
 import { getSuggestions } from '@/services/suggestions';
 
 export const runtime = 'nodejs';
@@ -288,8 +289,8 @@ async function runClaimedTurn(
           }
           const bridge = createGenieMcpBridge(userId, session);
           try {
-            const allowHosted = await hostedAllowance(userId).catch(() => false);
-            const [profile, suggestions, recent] = await Promise.all([
+            const [allowHosted, profile, suggestions, recent] = await Promise.all([
+              hostedAllowance(userId).catch(() => false),
               getProfile(userId).catch(() => null),
               wantsSuggestions(message) ? getSuggestions(userId, session).catch(() => null) : null,
               wantsLatestOrder(message) ? getDb().select({ id: orders.id }).from(orders)
@@ -299,6 +300,7 @@ async function runClaimedTurn(
             const turn = await runGenieTurn({
               bridge, message, constraints: session, history: modelHistory(original.messages),
               allowHosted: allowHosted && Boolean(profile),
+              resolveNamedOrder: profile ? (restaurant, dish) => resolveNamedOrder(profile.city, restaurant, dish) : undefined,
               suggestions: suggestions?.suggestions, latestOrderId: recent[0]?.id,
               profile: profile ? {
                 diet: profile.diet, allergens: profile.allergens, city: profile.city, defaultBudget: profile.defaultBudget,

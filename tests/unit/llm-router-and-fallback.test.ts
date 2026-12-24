@@ -10,10 +10,18 @@ afterEach(() => {
 
 describe('free provider routing', () => {
   it('tries Gemini, then Groq after a rate limit', async () => {
-    const attempt = vi.fn().mockRejectedValueOnce({ statusCode: 429 }).mockResolvedValueOnce('Groq response');
+    const attempt = vi.fn().mockRejectedValueOnce({ statusCode: 429 })
+      .mockRejectedValueOnce({ statusCode: 429 }).mockResolvedValueOnce('Groq response');
     expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-key-a', GROQ_API_KEY: 'fake-key-b' }))
       .toEqual({ provider: 'groq', output: 'Groq response', fallbackReason: 'Gemini rate-limited (429)' });
-    expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'groq']);
+    expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'gemini', 'groq']);
+  });
+
+  it('stays on Gemini when its bounded retry recovers', async () => {
+    const attempt = vi.fn().mockRejectedValueOnce({ statusCode: 503 }).mockResolvedValueOnce('Gemini response');
+    expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-key-a', GROQ_API_KEY: 'fake-key-b' }))
+      .toEqual({ provider: 'gemini', output: 'Gemini response' });
+    expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'gemini']);
   });
 
   it('skips missing credentials and uses the offline fallback after failure', async () => {

@@ -73,7 +73,7 @@ export default function PreviewApprovalCard({ preview, pending, city, busy, onAc
           <div className={styles.previewActions}>
             {preview ? (
               <button type="button" className={styles.primaryButton} disabled={busy} onClick={() => onAction(second ? 'confirm_high_value' : 'confirm')}>
-                {second ? <>Confirm high-value order (<span className="tabular-nums">{rupees(pending.total)}</span>)</> : highValue ? 'Confirm order details' : 'Confirm Order'}
+                {second ? <>Confirm high-value order (<span className="tabular-nums">{rupees(pending.total)}</span>)</> : highValue ? 'Confirm order details' : 'Confirm & Place Order'}
               </button>
             ) : <button type="button" className={styles.primaryButton} onClick={onPreview} disabled={busy}>Preview my order</button>}
             <button type="button" className={styles.secondaryButton} onClick={() => onAction('reject')} disabled={busy}>Cancel</button>

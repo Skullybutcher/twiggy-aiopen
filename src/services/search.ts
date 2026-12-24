@@ -1,8 +1,9 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { unstable_cache } from 'next/cache';
 import { z, ZodError } from 'zod';
 import { getDb } from '@/db';
 import { dishes, restaurants } from '@/db/schema';
-import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, stripUntrustedRestaurantFields } from '@/domain/guardrails';
+import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText } from '@/domain/guardrails';
 import type { GuardrailReasonCode } from '@/domain/guardrails';
 import { calculateEtaMinutes } from '@/domain/eta';
 import { isRestaurantOpen } from '@/domain/hours';
@@ -34,7 +35,8 @@ export const menuFilters = z.strictObject({
   excludeAllergens: extraAllergens,
 });
 const catalogDiet = z.enum(['veg', 'egg', 'nonveg']);
-type Restaurant = typeof restaurants.$inferSelect;
+const { descriptionRaw: _descriptionRaw, ...publicRestaurant } = getTableColumns(restaurants);
+type Restaurant = Omit<typeof restaurants.$inferSelect, 'descriptionRaw'>;
 type Dish = typeof dishes.$inferSelect;
 type Profile = Awaited<ReturnType<typeof getProfile>>;
 type ExcludedCounts = { diet: number; allergen: number; price: number; eta: number; unverified: number };
@@ -89,8 +91,7 @@ export function catalogErrorResponse(error: unknown): Response {
   return Response.json({ error: 'Catalog unavailable' }, { status: 500 });
 }
 
-function restaurantOutput(row: Restaurant, now: Date) {
-  const safe = stripUntrustedRestaurantFields(row);
+function restaurantOutput(safe: Restaurant, now: Date) {
   return {
     id: safe.id, name: sanitizeCatalogText(safe.name), city: sanitizeCatalogText(safe.city),
     cuisine: sanitizeCatalogText(safe.cuisine), rating: safe.rating,
@@ -135,33 +136,62 @@ function countSafetyExclusion(counts: ExcludedCounts, reason: GuardrailReasonCod
   else throw new Error('Unexpected catalog guardrail result');
 }
 
+function publicCache<Args extends unknown[], T>(read: (...args: Args) => Promise<T>, key: string) {
+  const cached = unstable_cache(read, [key], { revalidate: 180, tags: ['catalog', 'restaurants'] });
+  return async (...args: Args) => {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return read(...args);
+    try {
+      return await cached(...args);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('incrementalCache missing in unstable_cache')) return read(...args);
+      throw error;
+    }
+  };
+}
+
+async function loadCityCatalog(city: string | null, cuisine: string | null, minRating: number | null) {
+  const rows = await getDb().select({ restaurant: publicRestaurant, dish: dishes }).from(restaurants)
+    .leftJoin(dishes, eq(dishes.restaurantId, restaurants.id))
+    .where(and(
+      city ? sql`lower(${restaurants.city}) = ${city.toLowerCase()}` : undefined,
+      cuisine ? sql`lower(${restaurants.cuisine}) = ${cuisine}` : undefined,
+      minRating !== null ? sql`${restaurants.rating} >= ${minRating}` : undefined,
+    )).orderBy(asc(restaurants.id), asc(dishes.id));
+  const grouped = new Map<string, { restaurant: Restaurant; dishes: Dish[] }>();
+  for (const { restaurant, dish } of rows) {
+    let entry = grouped.get(restaurant.id);
+    if (!entry) {
+      entry = { restaurant, dishes: [] };
+      grouped.set(restaurant.id, entry);
+    }
+    if (dish) entry.dishes.push(dish);
+  }
+  return [...grouped.values()];
+}
+const cityCatalog = publicCache(loadCityCatalog, 'city-catalog-v1');
+
+async function loadMenuCatalog(restaurantId: string) {
+  return getDb().select({ restaurant: publicRestaurant, dish: dishes }).from(restaurants)
+    .leftJoin(dishes, eq(dishes.restaurantId, restaurants.id))
+    .where(eq(restaurants.id, restaurantId)).orderBy(asc(dishes.id));
+}
+const menuCatalog = publicCache(loadMenuCatalog, 'menu-catalog-v1');
+
 export async function searchRestaurants(userId: string, filters: unknown = {}, now = new Date()) {
   const parsed = searchFilters.parse(filters);
   const profile = await getProfile(userId);
-  const db = getDb();
-  const candidates = await db.select().from(restaurants).where(and(
-    profile.city ? sql`lower(${restaurants.city}) = ${profile.city.toLowerCase()}` : undefined,
-    parsed.cuisine ? sql`lower(${restaurants.cuisine}) = ${parsed.cuisine.toLowerCase()}` : undefined,
-    parsed.minRating !== undefined ? sql`${restaurants.rating} >= ${parsed.minRating}` : undefined,
-  )).orderBy(asc(restaurants.id));
-  const rows = candidates.length ? await db.select().from(dishes)
-    .where(inArray(dishes.restaurantId, candidates.map((row) => row.id))).orderBy(asc(dishes.id)) : [];
-  const grouped = new Map<string, Dish[]>();
-  for (const dish of rows) {
-    const group = grouped.get(dish.restaurantId) ?? [];
-    group.push(dish); grouped.set(dish.restaurantId, group);
-  }
+  const candidates = await cityCatalog(profile.city, parsed.cuisine?.toLowerCase() ?? null, parsed.minRating ?? null);
   const excludedCounts = emptyCounts();
   // A standalone "spicy" asks for heat. Remaining terms still match names or cuisine.
   const queryWords = parsed.q?.toLowerCase().split(/\s+/) ?? [];
   const minSpice = parsed.minSpice ?? (queryWords.includes('spicy') ? 4 : undefined);
   const q = queryWords.filter((word) => word !== 'spicy').join(' ');
-  const matches = candidates.flatMap((restaurant) => {
+  const matches = candidates.flatMap(({ restaurant, dishes: rows }) => {
     const output = restaurantOutput(restaurant, now);
     const restaurantMatchesQuery = !q || output.name.toLowerCase().includes(q) || output.cuisine.toLowerCase().includes(q);
     const counts = emptyCounts();
     const matchingDishes: Array<ReturnType<typeof evaluateDish>['dish']> = [];
-    for (const row of grouped.get(restaurant.id) ?? []) {
+    for (const row of rows) {
       const { dish, decision } = evaluateDish(row, restaurant, profile, parsed.excludeAllergens);
       // Counts are disjoint: each dish contributes only its first exclusion.
       if (!decision.allowed) { countSafetyExclusion(counts, decision.reasonCode); continue; }
@@ -200,14 +230,13 @@ export async function searchRestaurants(userId: string, filters: unknown = {}, n
 
 export async function getRestaurantMenu(userId: string, restaurantId: string, filters: unknown = {}, now = new Date()) {
   const parsed = menuFilters.parse(filters);
-  const profile = await getProfile(userId);
-  const db = getDb();
-  const [restaurant] = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1);
+  const [profile, rows] = await Promise.all([getProfile(userId), menuCatalog(restaurantId)]);
+  const restaurant = rows[0]?.restaurant;
   if (!restaurant) throw new RestaurantNotFoundError();
-  const rows = await db.select().from(dishes).where(eq(dishes.restaurantId, restaurantId)).orderBy(asc(dishes.id));
   const permittedDishes: Array<ReturnType<typeof evaluateDish>['dish']> = [];
   const blockedDishes: Array<{ id: string; name: string; reasonCode: GuardrailReasonCode; message: string }> = [];
-  for (const row of rows) {
+  for (const { dish: row } of rows) {
+    if (!row) continue;
     const { dish, decision } = evaluateDish(row, restaurant, profile, parsed.excludeAllergens);
     if (!decision.allowed) {
       blockedDishes.push({ id: dish.id, name: dish.name, reasonCode: decision.reasonCode, message: decision.message });

@@ -5,6 +5,7 @@ import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/appr
 import type { SessionConstraints } from '@/domain/approval';
 import { normalizeAllergens, tightenEtaLimit } from '@/domain/guardrails';
 import type { getSuggestions } from '@/services/suggestions';
+import type { resolveNamedOrder } from '@/services/named-order';
 import { generateGenieStep, noProviderKeysReason, routeLlm } from './llm-router';
 import type { GenieProvider, Routed } from './llm-router';
 import { genieToolNames, getGenieLlmTools } from './mcp-bridge';
@@ -94,6 +95,16 @@ function suppliedAddress(message: string, proposed: unknown): string | undefined
 }
 
 type Proposal = { tool: GenieTool; args: ToolArgs };
+
+export function parseNamedOrder(message: string) {
+  const text = normalizeHinglishRequest(message.trim()).replace(/[.!?]+$/, '');
+  const match = /^(?:please\s+)?(?:order|get me|add)\s+(?:(\d+)\s+)?(.+?)\s+(?:from|at)\s+(.+)$/i.exec(text);
+  if (!match) return null;
+  const [, count, dishQuery, tail] = match;
+  const restaurantQuery = tail.split(/[,;]|\s+(?:under|within|with a budget|budget|without|no|deliver to|please|and replace)\b/i)[0].trim();
+  if (!restaurantQuery || dishQuery.length > 120 || restaurantQuery.length > 120) return null;
+  return { dishQuery, restaurantQuery, quantity: Number(count ?? 1) };
+}
 
 function formatSuggestions(suggestions: Awaited<ReturnType<typeof getSuggestions>>['suggestions']) {
   if (!suggestions.length) return 'I don’t have a past order that matches your current preferences.';
@@ -265,6 +276,7 @@ function modelResult(name: GenieTool, result: McpResult): string {
 }
 
 interface TurnOptions {
+  resolveNamedOrder?: (restaurantQuery: string, dishQuery: string) => ReturnType<typeof resolveNamedOrder>;
   message: string;
   history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
   bridge: GenieMcpBridge;
@@ -411,6 +423,21 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
       : `${explanation} I found no eligible alternatives from open restaurants.`;
   }
 
+  const namedOrder = parseNamedOrder(message);
+  if (namedOrder && options.resolveNamedOrder) {
+    const finish = (text: string) => ({ provider: 'fallback' as const, text });
+    if (namedOrder.quantity < 1 || namedOrder.quantity > 20) return finish('Choose a quantity from 1 to 20.');
+    const match = await options.resolveNamedOrder(namedOrder.restaurantQuery, namedOrder.dishQuery);
+    if ('message' in match) return finish(match.message);
+    const added = await invoke({ tool: 'add_to_cart', args: {
+      dish_id: match.dishId, quantity: namedOrder.quantity, max_total: explicitBudget(message),
+      ...(replacementPattern.test(message) ? { replace_cart: true } : {}),
+    } });
+    if (!added.ok) return finish(await explainBudgetStop(added) ?? added.message);
+    const preview = await invoke({ tool: 'preview_order', args: {} });
+    return finish(preview.ok ? summarize('preview_order', preview) : 'The item was added, but I couldn’t prepare a preview. ' + preview.message);
+  }
+
   // Find a real blocked dish for the demo instead of inventing a catalogue ID.
   if (/^add a peanut dish to my cart[.!]?$/i.test(message.trim()) && constraints.excludedAllergens.includes('peanut')) {
     const current = await run('view_cart');
@@ -471,7 +498,6 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
 
   const tools = await getGenieLlmTools(bridge).catch(() => null);
   if (!tools) return fallback();
-  const deadline = AbortSignal.timeout(24000);
   const initialCart = await run('view_cart');
   const messages: ModelMessage[] = [
     ...options.history.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 1000) })),
@@ -486,14 +512,17 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   let provider: Exclude<GenieProvider, 'fallback'> = 'gemini';
   let fallbackReason: string | undefined;
   let respondOnly = false;
+  let providerTimeLeft = 36000;
   let observedCart = initialCart;
   const reply = (text: string) => ({ provider, text, usage, ...(fallbackReason ? { fallbackReason } : {}) });
 
-  while ((respondOnly || calls < maxCalls) && !deadline.aborted) {
+  while ((respondOnly || calls < maxCalls) && providerTimeLeft > 0) {
     const routed: Routed<Awaited<ReturnType<typeof generateGenieStep>>> = await routeLlm(
       async (candidate, key) => {
+        const started = Date.now();
         try {
-          const step = await generateGenieStep(candidate, key, system, messages, tools, deadline, respondOnly);
+          const step = await generateGenieStep(candidate, key, system, messages, tools,
+            AbortSignal.timeout(Math.max(0, providerTimeLeft)), respondOnly);
           usage.push({
             provider: candidate, model: step.response.modelId,
             inputTokens: step.totalUsage.inputTokens ?? null, outputTokens: step.totalUsage.outputTokens ?? null,
@@ -502,9 +531,11 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
         } catch (error) {
           usage.push({ provider: candidate, inputTokens: null, outputTokens: null });
           throw error;
+        } finally {
+          providerTimeLeft -= Date.now() - started;
         }
       },
-      keys, provider,
+      keys, provider, last ? 'tool_followup' : 'initial',
     );
     if (routed.fallbackReason) {
       fallbackReason = fallbackReason ? `${fallbackReason} · ${routed.fallbackReason}` : routed.fallbackReason;

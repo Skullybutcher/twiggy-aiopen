@@ -83,6 +83,25 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     expect((await POST(crossOrigin)).status).toBe(403);
   }, timeout);
 
+  it('adds and previews a named dish at the requested restaurant without placing an order', async () => {
+    const userId = accounts[2].user.id;
+    await getDb().update(profiles).set({ city: 'Hyderabad', lat: 17.385, lng: 78.4867 })
+      .where(eq(profiles.userId, userId));
+    try {
+      const result = await turn(2, { message: 'order veg biryani from tiffin express' });
+      expect(result.data('preview')).toMatchObject({
+        restaurant: { id: 'R076' },
+        items: [{ name: expect.stringMatching(/veg.*biryani/i), quantity: 1 }],
+      });
+      expect(result.reply).toMatch(/confirm/i);
+      expect(await countOrders(2)).toBe(0);
+    } finally {
+      await clearCart(userId);
+      await getDb().update(profiles).set({ city: 'Bengaluru', lat: 13.04221, lng: 77.61355 })
+        .where(eq(profiles.userId, userId));
+    }
+  }, timeout);
+
   it('searches, adds, previews, places only after yes, and reloads owner-scoped history', async () => {
     const search = await turn(0, { message: 'search Chaat Hub 1' });
     const sessionId = search.session.sessionId;

@@ -3,14 +3,14 @@ import { asc, eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
-import { cartItems, carts, dishes, restaurants } from '@/db/schema';
+import { cartItems, carts, dishes, profiles, restaurants } from '@/db/schema';
 import { budgetCapWarning, checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, stripUntrustedRestaurantFields, tightenEtaLimit } from '@/domain/guardrails';
 import type { GuardrailResult } from '@/domain/guardrails';
 import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
 import { getHoursWarning, isRestaurantOpen } from '@/domain/hours';
-import { cityCentres, cityInput, dietInput, getProfile } from '@/services/profile';
+import { cityCentres, cityInput, dietInput, ProfileNotFoundError } from '@/services/profile';
 
-type Profile = Awaited<ReturnType<typeof getProfile>>;
+type Profile = typeof profiles.$inferSelect;
 type Dish = typeof dishes.$inferSelect;
 type Restaurant = typeof restaurants.$inferSelect;
 const catalogDiet = z.enum(['veg', 'egg', 'nonveg']);
@@ -38,19 +38,23 @@ export class CartConcurrencyError extends Error {
   constructor() { super('Cart changed during the request. Please try again.'); }
 }
 
-async function loadState(userId: string) {
+function stateQuery(userId: string) {
   // A single SQL snapshot keeps the version, restaurant, items and prices coherent.
-  const rows = await getDb().select({ cart: carts, restaurant: restaurants, item: cartItems, dish: dishes })
+  return getDb().select({ cart: carts, restaurant: restaurants, item: cartItems, dish: dishes })
     .from(carts).leftJoin(restaurants, eq(restaurants.id, carts.restaurantId))
     .leftJoin(cartItems, eq(cartItems.cartId, carts.id)).leftJoin(dishes, eq(dishes.id, cartItems.dishId))
     .where(eq(carts.userId, userId)).orderBy(asc(cartItems.id));
+}
+
+function cartState(rows: Awaited<ReturnType<typeof stateQuery>>) {
   return {
     cart: rows[0]?.cart ?? null,
     restaurant: rows[0]?.restaurant ?? null,
     entries: rows.flatMap((row) => row.item && row.dish ? [{ item: row.item, dish: row.dish }] : []),
   };
 }
-type CartState = Awaited<ReturnType<typeof loadState>>;
+type CartState = ReturnType<typeof cartState>;
+const profileQuery = (userId: string) => getDb().select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
 type CartLimits = Pick<typeof carts.$inferSelect, 'budgetCap' | 'excludedAllergens' | 'maxEtaMinutes'>;
 type CartLine = { dish: Dish; quantity: number };
 const emptyLimits: CartLimits = { budgetCap: null, excludedAllergens: [], maxEtaMinutes: null };
@@ -95,7 +99,9 @@ function restaurantOutput(restaurant: Restaurant) {
 }
 
 export async function viewCart(userId: string, now = new Date()) {
-  const [profile, state] = await Promise.all([getProfile(userId), loadState(userId)]);
+  const [[profile], rows] = await getDb().batch([profileQuery(userId), stateQuery(userId)]);
+  if (!profile) throw new ProfileNotFoundError();
+  const state = cartState(rows);
   const items = state.entries.map(({ dish, item }) => ({
     dishId: dish.id, name: sanitizeCatalogText(dish.name), unitPrice: dish.price,
     quantity: item.quantity, subtotal: dish.price * item.quantity, prepMinutes: dish.prepMinutes,
@@ -155,7 +161,7 @@ function cartLimits(current: CartLimits, input: Pick<CartItemInput, 'maxTotal' |
 async function removeItems(userId: string, dishId: string | undefined, now: Date,
   input: Pick<CartItemInput, 'extraAllergens' | 'maxEtaMinutes'> = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const state = await loadState(userId);
+    const state = cartState(await stateQuery(userId));
     if (!state.cart) return viewCart(userId, now);
     const remaining = dishId === undefined ? [] : state.entries.filter((entry) => entry.dish.id !== dishId);
     const { extraAllergens, maxEtaMinutes } = input;
@@ -176,12 +182,13 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
   // Removing an item remains possible when the restaurant is closed or a profile changed.
   if (parsed.quantity === 0) return removeItems(userId, parsed.dishId, now, parsed);
   for (let attempt = 0; attempt < 5; attempt++) {
-    const [profile, state, targets] = await Promise.all([
-      getProfile(userId), loadState(userId),
+    const [[profile], rows, [target]] = await getDb().batch([
+      profileQuery(userId), stateQuery(userId),
       getDb().select({ dish: dishes, restaurant: restaurants }).from(dishes)
         .innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId)).where(eq(dishes.id, parsed.dishId)).limit(1),
     ]);
-    const target = targets[0];
+    if (!profile) throw new ProfileNotFoundError();
+    const state = cartState(rows);
     if (!target) throw new DishNotFoundError();
     const currentRestaurantId = state.cart?.restaurantId ?? null;
     const replacing = parsed.replaceCart === true && currentRestaurantId !== null && currentRestaurantId !== target.restaurant.id;

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { previewCartQuantity } from '@/components/cart-preview';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
@@ -134,7 +135,10 @@ async function readEvents(response: Response, receive: (event: ChatEvent) => voi
 
 async function responseError(response: Response, fallback: string) {
   const body = await response.json().catch(() => null) as { error?: unknown } | null;
-  return new Error(typeof body?.error === 'string' ? body.error : fallback);
+  const error = body?.error;
+  if (typeof error === 'string') return new Error(error);
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return new Error(error.message);
+  return new Error(fallback);
 }
 
 export default function GenieChatClient() {
@@ -284,23 +288,33 @@ export default function GenieChatClient() {
   }
 
   function updateCart(dishId?: string, quantity?: number) {
-    if (!session || work.current) return;
+    if (!session || !cart || work.current) return;
+    const previous = cart;
     startWork('cart', async (signal) => {
-      if (session.pendingConfirmation) {
-        const cleared = await send({
-          sessionId: session.sessionId, action: 'reject', requestId: crypto.randomUUID(),
-        }, signal);
-        if (!cleared) return;
+      setCart(previewCartQuantity(previous, dishId, quantity ?? 0));
+      let reconciled = false;
+      try {
+        if (session.pendingConfirmation) {
+          const cleared = await send({
+            sessionId: session.sessionId, action: 'reject', requestId: crypto.randomUUID(),
+          }, signal);
+          if (!cleared) return;
+        }
+        const query = dishId && quantity === undefined ? `?dishId=${encodeURIComponent(dishId)}` : '';
+        const response = await fetch(`/api/cart${query}`, quantity === undefined ? { method: 'DELETE', signal } : {
+          method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dishId, quantity }),
+        });
+        if (response.status === 401) { router.replace('/login'); return; }
+        if (!response.ok) throw await responseError(response, 'Couldn’t update the cart.');
+        const next = await response.json() as CartSnapshot;
+        if (!signal.aborted) {
+          setCart(next);
+          reconciled = true;
+        }
+      } finally {
+        if (!reconciled && !signal.aborted) setCart(previous);
       }
-      const query = dishId && quantity === undefined ? `?dishId=${encodeURIComponent(dishId)}` : '';
-      const response = await fetch(`/api/cart${query}`, quantity === undefined ? { method: 'DELETE', signal } : {
-        method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dishId, quantity }),
-      });
-      if (response.status === 401) { router.replace('/login'); return; }
-      if (!response.ok) throw await responseError(response, 'Couldn’t update the cart.');
-      const next = await response.json() as CartSnapshot;
-      if (!signal.aborted) setCart(next);
     });
   }
 
