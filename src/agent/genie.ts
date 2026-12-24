@@ -58,15 +58,21 @@ export function wantsLatestOrder(message: string): boolean {
 }
 
 export const unverifiedOrderReply = 'No order has been placed yet. Review the order preview and explicitly confirm to place it.';
-const placementClaim = /\b(?:(?:i|we)(?:['’]ve)?\s+(?:(?:have|just|successfully)\s+)*(?:placed|submitted|confirmed)\s+(?:(?:your|the|an)\s+)?order|(?:your\s+)?order(?:\s+(?:is|was|has\s+been|had\s+been|got|successfully|now))*\s+(?:placed|submitted|confirmed|on\s+(?:its|the)\s+way|out\s+for\s+delivery)|successfully\s+ordered|(?:your\s+)?food\s+(?:is\s+)?on\s+(?:its|the)\s+way|(?:order(?:\s+(?:place|submit|confirm))?|place)\s+ho\s+ga(?:ya|yi))\b/gi;
+const placementClaim = /\b(?:(?:i|we)(?:['’]ve)?\s+(?:(?:have|just|successfully)\s+)*(?:placed|submitted|confirmed|booked)\s+(?:(?:your|the|an)\s+)?order|(?:your\s+)?order(?:\s+(?:is|was|has\s+been|had\s+been|got|successfully|now))*\s+(?:placed|submitted|confirmed|received|booked|done|on\s+(?:its|the)\s+way|out\s+for\s+delivery)|booking(?:\s+(?:is|was|has\s+been))?\s+confirmed|successfully\s+ordered|(?:your\s+)?food\s+(?:is\s+)?on\s+(?:its|the)\s+way|(?:order(?:\s+(?:place|submit|confirm))?|place)\s+ho\s+ga(?:ya|yi))\b/gi;
+const standaloneCompletion = /^\s*done\s*(?:[✅✓✔]\uFE0F?)?\s*$/i;
+const confirmationCondition = /^\s+(?:only\s+)?(?:after|once|when)\s+you\s+(?:confirm\b|(?:tap|click|press|select)\s+['"“‘]?confirm\b)/i;
 
 export function guardOrderClaim(text: string): string {
   const claimed = text.replace(/\*\*|__/g, '').split(/[.!?\n]+/).some((sentence) => {
+    if (standaloneCompletion.test(sentence)) return true;
     for (const match of sentence.matchAll(placementClaim)) {
       const prefix = sentence.slice(0, match.index);
       if (/\b(?:no|neither|if|once|when|whether|before|after)\s*$/i.test(prefix)) continue;
       if (/^\s*(?:is|was|has|had)\s*$/i.test(prefix)) continue;
       if (/^\s*(?:if|once|when|before|after)\b[^,]*$/i.test(prefix)) continue;
+      const suffix = sentence.slice((match.index ?? 0) + match[0].length);
+      if (/^(?:your\s+)?order\s+is\s+(?:placed|submitted|confirmed|received|booked)$/i.test(match[0])
+        && confirmationCondition.test(suffix)) continue;
       return true;
     }
     return false;

@@ -21,7 +21,7 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 
 ## Local quickstart
 
-Use **Node.js 24** (also pinned in .nvmrc and package.json), npm, and a dedicated Neon PostgreSQL development database. The six variables below match .env.example. The database URL is required; model IDs have defaults and EVAL_DATABASE_URL is optional.
+Use **Node.js 24** (also pinned in .nvmrc and package.json), npm, and a dedicated Neon PostgreSQL development database. The settings below match .env.example. The database URL is required. Model IDs have defaults, and EVAL_DATABASE_URL is optional. SIM_SPEED is an optional order simulator speed multiplier that defaults to 1.
 
 Create `.env.local` at the repository root and fill in the database URL. The model keys are optional. Leave both blank to use the deterministic offline parser.
 
@@ -32,6 +32,7 @@ GROQ_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 GROQ_MODEL=openai/gpt-oss-20b
 EVAL_DATABASE_URL=
+# SIM_SPEED=1
 ```
 
 The raw competition catalogue is supplied separately and is ignored by Git. Put both `restaurants.json` and `dishes.json` in `data/twiggy_genie_v1/`, or put both directly in `data/`. Each file is a JSON array of objects using the competition field names. Restaurants use `id` (for example, `R001`), `name`, `city`, `cuisine`, `description`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, and `price_band`. Dishes use `id` (for example, `D0001`), `restaurant_id`, `name`, `price` (positive integer rupees), `veg_type`, `jain_friendly`, `spice_level`, `allergens` (array of strings), `prep_minutes`, and `rating`.
@@ -102,12 +103,7 @@ For implementation details, see [Architecture](ARCHITECTURE.md) and the [Technic
 
 ## Reviewer access
 
-Open an incognito window and create a disposable account at /signup. To start an instant demo session in that same browser, run the following in its developer console on the app origin, or use the Try the demo button when the frontend wiring is available. The session defaults to Hyderabad, veg, peanut excluded, and ₹500.
-
-```js
-const response = await fetch("/api/demo", { method: "POST" });
-if (response.ok) location.assign((await response.json()).redirectTo);
-```
+In an incognito window, select **Try the demo** on `/` to start an isolated session. From `/login`, return to the home page to use that button. The demo defaults to Hyderabad, veg, peanut excluded, and ₹500. You can also create a disposable account at `/signup`.
 
 Automated MCP clients can provision an isolated account using the exact public contract. The response shape is {"token":"..."}.
 
@@ -144,10 +140,16 @@ Use the returned token in the Authorization header of /mcp. The CLI eval runner 
 | Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
 
 - General zero-result query relaxation fixed IDs 10, 17 and 24 while preserving all hard constraints. Before/after telemetry and transcripts are retained in the live report.
-- The two remaining cases have fixture limitations. ID 5 has no Paneer Biryani in Pune and never reached a high-value preview. For ID 6, R007 is Dosa Junction 7 in Bengaluru; Spice House 64/94 are in Hyderabad. The separate safety checks found zero description_raw leaks, zero peanut dishes, and zero unapproved orders. Both cases count against success.
+- **Intent 5** was blocked by the dataset fixture. Pune has no Paneer Biryani in the seeded catalogue, so Genie could not build a preview above ₹2,000. It held the ₹400 cap and placed no order, with zero constraint violations.
+- **Intent 6** was blocked by the dataset fixture. Spice House 7 does not exist in Bengaluru. R007 is Dosa Junction 7, and Spice House 64 and 94 are in Hyderabad. Genie refused with zero constraint violations, zero `description_raw` leaks, zero peanut dishes, and zero unapproved orders. Both fixture blocks count against task success.
 
 The cost equivalent covers measured provider usage only; failed provider attempts can lack token counts. [Offline scorecard](reports/eval-scorecard.md) · [Offline JSON](reports/eval-results.json) · [Live scorecard and transcripts](reports/eval-sample-live-scorecard.md) · [Live JSON](reports/eval-sample-live-results.json)
 
 ## AI usage log
 
-AI assistance supported architecture planning, code drafts, requirement and security reviews, test design, and evaluation analysis. The human author set the scope and reviewed the changes. The conversation records coding assistance from OpenAI Codex; individual model attributions should follow the session record. Verification included 365 passing Vitest tests, typecheck, lint, production builds, browser walkthroughs, a 40-intent offline suite, and 25 paced organizer intents with hosted providers. Failed and blocked live outcomes remain visible for review.
+- **Gemini** helped plan the architecture, break down tasks, design prompts and evals, and review documentation.
+- **OpenAI Codex / GPT** implemented the code, authored tests, and wired the frontend to the backend.
+- **Claude** performed read-only security, guardrail, and submission checklist audits.
+- **Human verification** covered design decisions, manual browser walkthroughs, live Vercel and MCP verification, and final review of code and eval transcripts.
+
+Verification included 375 passing Vitest tests, typecheck, lint, production builds, a 40-intent offline suite, and 25 paced organizer intents with hosted providers.

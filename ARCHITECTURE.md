@@ -95,4 +95,6 @@ G3 shares EventSource lifecycle handling through src/components/orders/useOrderE
 
 POST /api/demo creates a non-loginable is_eval account, a normal DB-backed session and a safe default profile in one database batch. The endpoint checks origin, limits each IP to ten requests/minute and returns a session cookie.
 
+For long-running deployments, a scheduled job could prune stale isolated demo accounts marked is_eval and their associated data.
+
 Hinglish normalization maps common search, spice, budget, exclusion and tracking phrases to the same tool arguments. Existing canonical allergen extraction handles exclusions; explicit approval remains subject to the shared approval state machine.

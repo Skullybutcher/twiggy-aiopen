@@ -169,6 +169,13 @@ describe('hosted Genie replies and tool input', () => {
   it.each([
     'Your order has been placed! Total ₹240.',
     'Order confirmed',
+    'Your order has been received.',
+    'Order received.',
+    'Order booked!',
+    'Booking confirmed.',
+    'Done ✅',
+    'Order done.',
+    'Your order has been received after you tapped Confirm.',
     'Your food is on the way.',
     'Aapka order place ho gaya.',
     'Successfully ordered your meal.',
@@ -180,6 +187,9 @@ describe('hosted Genie replies and tool input', () => {
 
   it.each([
     "No order has been placed yet. Reply 'yes' to confirm.",
+    'No order has been placed yet.',
+    'Your order is placed after you tap Confirm.',
+    'Your order will only be placed once you confirm.',
     'I can place your order once you confirm.',
     'Before confirming your order, check the preview.',
     'Once your order is placed, you can track it.',
