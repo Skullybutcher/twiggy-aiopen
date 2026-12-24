@@ -172,6 +172,43 @@
   white-space: pre-wrap;
 }
 
+.messageText,
+.markdown {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown > * {
+  margin: 0;
+}
+
+.markdown > * + * {
+  margin-block-start: 0.65em;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.05em;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: normal;
+}
+
+.markdown :is(ul, ol) {
+  padding-inline-start: 1.4em;
+}
+
+.markdown blockquote {
+  border-inline-start: 2px solid var(--border-strong);
+  padding-inline-start: 0.75em;
+}
+
+.markdown pre {
+  overflow-x: auto;
+  padding: 0.65em;
+  border-radius: var(--radius-sm);
+  background: var(--surface-high);
+}
+
 .provider {
   color: var(--ink-muted);
 }

@@ -9,6 +9,7 @@ import type { PreviewPayload } from '@/agent/genie';
 import { TwiggyMark } from '@/components/brand/TwiggyMark';
 import { StatusBadge, statusLabels } from '@/components/orders/OrderPresentation';
 import { useOrderEvents } from '@/components/orders/useOrderEvents';
+import AssistantMessage from './AssistantMessage';
 import LiveCartPanel, { rupees } from './LiveCartPanel';
 import type { ActiveConstraints, CartSnapshot } from './LiveCartPanel';
 import PreviewApprovalCard from './PreviewApprovalCard';
@@ -389,15 +390,9 @@ export default function GenieChatClient() {
                   </header>
                   <ToolTraceList trace={message.trace} live={live} />
                   {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} city={city} {...previewActions} />
-                    : message.content ? <p className={styles.messageText}>{message.content.split(/(Order [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|₹\s?\d[\d,]*\d|₹\s?\d|\b\d+\s*(?:minutes?|mins?|ms)\b)/gi).map((part, index) => {
-                      if (message.role === 'assistant' && /^Order [0-9a-f-]{36}$/i.test(part)) {
-                        return <Link key={index} href={`/orders/${part.slice(6)}`}>{part}</Link>;
-                      }
-                      if (/^(₹|\d+\s*(?:minutes?|mins?|ms)\b)/i.test(part)) {
-                        return <span key={index} className="tabular-nums">{part}</span>;
-                      }
-                      return part;
-                    })}</p>
+                    : message.content ? (message.role === 'assistant'
+                      ? <AssistantMessage content={message.content} orderId={placementId(message)} />
+                      : <p className={styles.messageText}>{message.content}</p>)
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
                   {message.key === latestPlacement?.key && activeOrderId && (
                     <p className={styles.muted} role="status">
