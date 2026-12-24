@@ -445,10 +445,10 @@ describe('Genie model tools and offline commands', () => {
     expect(result.text).toContain('Would you like to raise the budget');
   });
 
-  it('exposes exactly seven MCP tools, even when discovery advertises placement', async () => {
+  it('exposes eight model tools including recommendations while withholding placement', async () => {
     const names = [
       'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
-      'preview_order', 'track_order', 'cancel_order',
+      'preview_order', 'track_order', 'cancel_order', 'get_personalized_recommendations',
     ];
     const listTools = async () => [...names, 'place_order'].map((name) => ({
       name, description: name, inputSchema: { type: 'object', properties: {} },
@@ -457,6 +457,12 @@ describe('Genie model tools and offline commands', () => {
   });
 
   const orderId = 'c247d4e2-59b1-4aef-a74a-9ddaf9581d89';
+  it('uses category filters for a broad dish request and skips discovery for a greeting', () => {
+    expect(parseFallbackIntent('Suggest veg dishes under ₹300')).toEqual({
+      tool: 'search_restaurants', args: { veg_only: true, max_price: 300 },
+    });
+    expect(parseFallbackIntent('Hey, what are my active diet and allergen rules?')).toBeNull();
+  });
   it.each([
     ['search spicy under 300', 'search_restaurants'],
     ['menu R001', 'get_menu'],

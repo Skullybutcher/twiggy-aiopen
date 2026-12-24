@@ -26,6 +26,7 @@ const dishId = {
   safe: 'D0003', slow: 'D0005', peanut: 'D0010', meat: 'D0002', nonJain: 'D0001', closed: 'D0301',
 };
 const expectedTools = [
+  'get_personalized_recommendations',
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
   'preview_order', 'place_order', 'track_order', 'cancel_order',
 ];
@@ -182,7 +183,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     }
   }, timeout);
 
-  it.each(['2025-06-18', '2026-07-28'] as const)('advertises the exact eight typed tools over %s', async (version) => {
+  it.each(['2025-06-18', '2026-07-28'] as const)('advertises the nine typed tools over %s', async (version) => {
     const discovery = version === '2025-06-18'
       ? await rpc('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'Twiggy tests', version: '1' } }, veg.token, version)
       : await rpc('server/discover', {}, veg.token, version);

@@ -1,4 +1,4 @@
-import { and, asc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { unstable_cache } from 'next/cache';
 import { z, ZodError } from 'zod';
 import { getDb } from '@/db';
@@ -7,6 +7,7 @@ import { checkDishGuardrails, normalizeAllergens, sanitizeCatalogText } from '@/
 import type { GuardrailReasonCode } from '@/domain/guardrails';
 import { calculateEtaMinutes } from '@/domain/eta';
 import { isRestaurantOpen } from '@/domain/hours';
+import type { DishCandidate, DishCard } from '@/lib/dish-card';
 import { getSessionUser } from '@/services/auth';
 import { cityCentres, cityInput, dietInput, getProfile, ProfileNotFoundError } from '@/services/profile';
 import { authenticateBearerToken } from '@/services/tokens';
@@ -104,7 +105,8 @@ function userLocation(profile: Profile) {
   const city = cityInput.safeParse(profile.city);
   return city.success ? cityCentres[city.data] : null;
 }
-function evaluateDish(row: Dish, restaurant: Restaurant, profile: Profile, excludeAllergens: string[] = []) {
+function evaluateDish(row: Dish, restaurant: Restaurant, profile: Profile, excludeAllergens: string[] = [],
+  checkout?: { maxEtaMinutes?: number | null; maxPrice?: number }) {
   const parsedDiet = catalogDiet.safeParse(row.vegType);
   const vegType = parsedDiet.success ? parsedDiet.data : null;
   const location = userLocation(profile);
@@ -113,11 +115,12 @@ function evaluateDish(row: Dish, restaurant: Restaurant, profile: Profile, exclu
   }).etaMinutes : null;
   const decision = checkDishGuardrails({
     user: { diet: dietInput.parse(profile.diet), allergens: profile.allergens, defaultBudget: profile.defaultBudget },
-    // Browsing checks dietary eligibility, not checkout budget or availability.
-    constraints: { extraAllergens: excludeAllergens, budgetCap: Number.MAX_SAFE_INTEGER },
+    userCity: checkout ? profile.city : null, restaurantCity: restaurant.city,
+    constraints: { extraAllergens: excludeAllergens, maxEtaMinutes: checkout?.maxEtaMinutes,
+      budgetCap: checkout ? Math.min(profile.defaultBudget, checkout.maxPrice ?? Infinity) : Number.MAX_SAFE_INTEGER },
     cart: { restaurantId: null, currentTotal: 0 },
     dish: { id: row.id, restaurantId: row.restaurantId, price: row.price, vegType, jainFriendly: row.jainFriendly, allergens: row.allergens },
-    quantity: 1, restaurantOpen: true, etaMinutes,
+    quantity: 1, restaurantOpen: checkout ? isRestaurantOpen(restaurant.isOpen) : true, etaMinutes,
   });
   return {
     decision,
@@ -128,6 +131,34 @@ function evaluateDish(row: Dish, restaurant: Restaurant, profile: Profile, exclu
       prepMinutes: row.prepMinutes, rating: row.rating, etaMinutes,
     },
   };
+}
+
+export async function verifyDishCards(userId: string, candidates: (Omit<DishCandidate, 'price'> & { price?: number })[],
+  constraints: { excludedAllergens?: string[]; maxEtaMinutes?: number | null; maxPrice?: number } = {}, limit = 5): Promise<DishCard[]> {
+  if (!candidates.length) return [];
+  const [profile, rows] = await Promise.all([
+    getProfile(userId),
+    getDb().select({ dish: dishes, restaurant: publicRestaurant }).from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(inArray(dishes.id, [...new Set(candidates.map(({ dishId }) => dishId))])),
+  ]);
+  const byId = new Map(rows.map((row) => [row.dish.id, row]));
+  const selected = new Map<string, DishCard>();
+  for (const candidate of candidates) {
+    const row = byId.get(candidate.dishId);
+    if (!row || row.restaurant.id !== candidate.restaurantId || selected.has(candidate.dishId)) continue;
+    if (candidate.price !== undefined && candidate.price !== row.dish.price) continue;
+    const { decision, dish } = evaluateDish(row.dish, row.restaurant, profile, constraints.excludedAllergens, constraints);
+    if (!decision.allowed || (constraints.maxEtaMinutes != null && dish.etaMinutes === null)) continue;
+    selected.set(dish.id, {
+      dishId: dish.id, name: dish.name, price: dish.price, vegType: dish.vegType,
+      restaurantId: row.restaurant.id, restaurantName: sanitizeCatalogText(row.restaurant.name),
+      city: sanitizeCatalogText(row.restaurant.city), open: true,
+      ...(candidate.memoryReason ? { memoryReason: sanitizeCatalogText(candidate.memoryReason) } : {}),
+    });
+    if (selected.size === limit) break;
+  }
+  return [...selected.values()];
 }
 function countSafetyExclusion(counts: ExcludedCounts, reason: GuardrailReasonCode) {
   if (reason === 'DIET_CONFLICT') counts.diet++;

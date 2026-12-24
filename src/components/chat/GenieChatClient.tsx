@@ -10,6 +10,8 @@ import { TwiggyMark } from '@/components/brand/TwiggyMark';
 import { StatusBadge, statusLabels } from '@/components/orders/OrderPresentation';
 import { useOrderEvents } from '@/components/orders/useOrderEvents';
 import AssistantMessage from './AssistantMessage';
+import DishCards from './DishCards';
+import type { DishCard } from '@/lib/dish-card';
 import LiveCartPanel, { rupees } from './LiveCartPanel';
 import type { ActiveConstraints, CartSnapshot } from './LiveCartPanel';
 import PreviewApprovalCard from './PreviewApprovalCard';
@@ -31,6 +33,7 @@ interface Message {
   trace: ChatTrace[];
   provider?: Provider;
   model?: string;
+  uiCards?: DishCard[];
   fallbackReason?: string;
   preview?: PreviewPayload;
   placedOrderId?: string;
@@ -52,7 +55,7 @@ type EventPayloads = {
   preview: PreviewPayload;
   cart: CartSnapshot;
   delta: { text: string };
-  done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string };
+  done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string; uiCards?: DishCard[] };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -164,6 +167,7 @@ export default function GenieChatClient() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState<Busy | null>('starting');
   const [error, setError] = useState('');
+  const [dishError, setDishError] = useState<{ dishId: string; message: string } | null>(null);
   const [retry, setRetry] = useState<Turn | null>(null);
   const [streamKey, setStreamKey] = useState<string | null>(null);
   const work = useRef<AbortController | null>(null);
@@ -191,6 +195,7 @@ export default function GenieChatClient() {
     adoptSession(saved.session);
     setMessages(hydrateMessages(saved.messages));
     setCart(saved.cart);
+    setDishError(null);
     setRetry(null);
   }, [adoptSession, router]);
 
@@ -260,7 +265,7 @@ export default function GenieChatClient() {
           case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
           case 'done': updateAssistant((entry) => ({
             ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
-            placedOrderId: event.data.placedOrderId,
+            placedOrderId: event.data.placedOrderId, uiCards: event.data.uiCards,
           })); break;
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
@@ -279,21 +284,28 @@ export default function GenieChatClient() {
     const message = text.trim();
     if (!message || !session || work.current) return;
     setDraft('');
+    setDishError(null);
     const turn = { sessionId: session.sessionId, message, requestId: crypto.randomUUID() };
     startWork('turn', async (signal) => { await send(turn, signal); });
   }
 
   function submitAction(action: ChatAction) {
     if (!session?.pendingConfirmation || work.current) return;
+    setDishError(null);
     const turn = { sessionId: session.sessionId, action, requestId: crypto.randomUUID() };
     startWork('turn', async (signal) => { await send(turn, signal); });
   }
 
-  function updateCart(dishId?: string, quantity?: number) {
+  function updateCart(dishId?: string, quantity?: number, dish?: DishCard) {
     if (!session || !cart || work.current) return;
     const previous = cart;
     startWork('cart', async (signal) => {
-      setCart(previewCartQuantity(previous, dishId, quantity ?? 0));
+      setDishError(null);
+      const addition = dish && (!previous.restaurant || previous.restaurant.id === dish.restaurantId) ? {
+        restaurant: { id: dish.restaurantId, name: dish.restaurantName, city: dish.city, open: dish.open },
+        name: dish.name, unitPrice: dish.price,
+      } : undefined;
+      setCart(previewCartQuantity(previous, dishId, quantity ?? 0, addition));
       let reconciled = false;
       try {
         if (session.pendingConfirmation) {
@@ -305,7 +317,10 @@ export default function GenieChatClient() {
         const query = dishId && quantity === undefined ? `?dishId=${encodeURIComponent(dishId)}` : '';
         const response = await fetch(`/api/cart${query}`, quantity === undefined ? { method: 'DELETE', signal } : {
           method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dishId, quantity }),
+          body: JSON.stringify({ dishId, quantity,
+            ...(session.excludedAllergens.length ? { extraAllergens: session.excludedAllergens } : {}),
+            ...(session.maxEtaMinutes !== null ? { maxEtaMinutes: session.maxEtaMinutes } : {}),
+          }),
         });
         if (response.status === 401) { router.replace('/login'); return; }
         if (!response.ok) throw await responseError(response, 'Couldn’t update the cart.');
@@ -314,6 +329,9 @@ export default function GenieChatClient() {
           setCart(next);
           reconciled = true;
         }
+      } catch (cause) {
+        if (!dish || signal.aborted) throw cause;
+        setDishError({ dishId: dish.dishId, message: cause instanceof Error ? cause.message : 'Couldn’t update the cart.' });
       } finally {
         if (!reconciled && !signal.aborted) setCart(previous);
       }
@@ -395,6 +413,8 @@ export default function GenieChatClient() {
                       ? <AssistantMessage content={message.content} orderId={placementId(message)} />
                       : <p className={styles.messageText}>{message.content}</p>)
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
+                  {message.uiCards?.length ? <DishCards cards={message.uiCards} cart={cart} disabled={locked}
+                    error={dishError} onQuantity={(dish, quantity) => updateCart(dish.dishId, quantity, dish)} /> : null}
                   {message.key === latestPlacement?.key && activeOrderId && (
                     <p className={styles.muted} role="status">
                       {tracking.order ? <>

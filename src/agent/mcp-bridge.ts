@@ -10,6 +10,7 @@ import { createApiToken } from '@/services/tokens';
 
 export const genieToolNames = [
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'track_order', 'cancel_order',
+  'get_personalized_recommendations',
 ] as const;
 export type GenieTool = typeof genieToolNames[number];
 export type McpTool = GenieTool | 'place_order';
@@ -37,7 +38,7 @@ const refusal = z.object({
 });
 
 export function injectConstraints(name: GenieTool, input: ToolArgs, constraints: SessionConstraints): ToolArgs {
-  if (name !== 'add_to_cart' && name !== 'search_restaurants' && name !== 'get_menu' && name !== 'preview_order') return input;
+  if (name !== 'add_to_cart' && name !== 'search_restaurants' && name !== 'get_menu' && name !== 'preview_order' && name !== 'get_personalized_recommendations') return input;
   const args = { ...input };
   if (name !== 'preview_order') {
     const exclusions = z.array(z.string()).safeParse(args.exclude_allergens);

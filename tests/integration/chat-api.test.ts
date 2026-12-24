@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/chat/route';
 import * as mcpRoute from '@/app/mcp/route';
 import { getDb } from '@/db';
-import { auditLog, carts, confirmations, orders, profiles, users } from '@/db/schema';
+import { auditLog, carts, confirmations, orders, profiles, users, userTasteProfiles } from '@/db/schema';
 import { signup } from '@/services/auth';
 import { clearCart } from '@/services/cart';
 import { getOrCreateChatSession } from '@/services/chat-session';
@@ -109,6 +109,7 @@ describe('Genie chat API with the offline provider and real MCP', () => {
       type: 'trace', data: expect.objectContaining({ tool: 'search_restaurants', status: 'ok' }),
     }));
     expect(search.reply).toContain('Chaat Hub 1');
+    expect(search.data('done').uiCards).toEqual(expect.arrayContaining([expect.objectContaining({ restaurantId: 'R001', open: true })]));
     expect(JSON.stringify(search.frames)).not.toMatch(/description(?:Raw|_raw)|tokenHash/);
     const added = await turn(0, { sessionId, message: 'add D0003' });
     expect(added.data('cart')).toMatchObject({ total: 343, items: [{ dishId: 'D0003', quantity: 1 }] });
@@ -128,6 +129,15 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     expect(placedOrderId).toMatch(/^[0-9a-f-]{36}$/);
     expect(placed.reply).toContain(placedOrderId);
     expect(await countOrders(0)).toBe(1);
+    const [taste] = await getDb().select().from(userTasteProfiles).where(eq(userTasteProfiles.userId, accounts[0].user.id));
+    expect(taste).toMatchObject({ basedOnOrders: 1, summary: { topDishes: [{ dishId: 'D0003', count: 1 }], avgItemPrice: 343 } });
+    const personal = await turn(0, { sessionId, message: 'What should I eat?' });
+    expect(personal.frames).toContainEqual(expect.objectContaining({
+      type: 'trace', data: expect.objectContaining({ tool: 'get_personalized_recommendations', status: 'ok' }),
+    }));
+    expect(personal.data('done').uiCards).toEqual([expect.objectContaining({
+      dishId: 'D0003', price: 343, memoryReason: expect.stringMatching(/^Because you ordered .+ 1×$/),
+    })]);
     const data = await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(0) }));
     expect(await data.json()).toMatchObject({
       session: { sessionId, pendingConfirmation: null },
@@ -136,6 +146,13 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     });
     expect((await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(1) }))).status).toBe(404);
     expect(await getDb().$count(auditLog, and(eq(auditLog.userId, accounts[0].user.id), eq(auditLog.tool, 'place_order')))).toBe(1);
+  }, timeout);
+
+  it('keeps a general profile question as text without issuing dish discovery', async () => {
+    const result = await turn(2, { message: 'Hey, what are my active diet and allergen rules?' });
+    expect(result.reply).toContain('Your diet is veg');
+    expect(result.data('done').uiCards).toBeUndefined();
+    expect(result.frames.some(({ type }) => type === 'trace')).toBe(false);
   }, timeout);
 
   it('replays the first high-value prompt without placing, then accepts a fresh approval', async () => {

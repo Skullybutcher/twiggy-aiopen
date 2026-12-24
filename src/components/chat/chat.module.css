@@ -213,6 +213,56 @@
   color: var(--ink-muted);
 }
 
+.dishChoices { margin-block-start: var(--space-3); }
+
+.dishGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dishCard {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.dishTitle { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 6px; }
+.dietDot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); }
+.dietDot[data-diet='veg'] { background: var(--success); }
+.dietDot[data-diet='egg'] { background: var(--warning); }
+.dietDot[data-diet='nonveg'] { background: var(--error); }
+.dishDetails { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; color: var(--ink-muted); }
+.dishOpen, .dishFits { color: var(--on-success-soft); font-size: 12px; }
+.dishFits { border-radius: 999px; padding-inline: 6px; background: var(--success-soft); }
+.dishMemory, .dishError { margin: 0; font-size: 12px; }
+.dishMemory { color: var(--ink-muted); }
+.dishError { color: var(--error); }
+.dishControls { display: flex; align-items: center; gap: 8px; margin-top: auto; }
+.dishControls button {
+  padding-inline: 10px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-high);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dishControls button:disabled { opacity: 0.6; cursor: default; }
+
+@media (max-width: 639px) {
+  .dishGrid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .composer {
   display: grid;
   gap: var(--space-2);

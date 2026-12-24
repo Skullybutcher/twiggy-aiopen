@@ -12,6 +12,20 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 
+export interface TasteProfile {
+  topDishes: Array<{ dishId: string; dishName: string; restaurantId: string; restaurantName: string; count: number; lastOrderedAt: string }>;
+  topRestaurants: Array<{ restaurantId: string; restaurantName: string; count: number }>;
+  topCuisines: Array<{ cuisine: string; count: number }>;
+  avgItemPrice: number | null;
+}
+
+export const userTasteProfiles = pgTable('user_taste_profile', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  sourceVersion: integer('source_version').notNull(),
+  basedOnOrders: integer('based_on_orders').notNull(),
+  summary: jsonb('summary').$type<TasteProfile>().notNull(),
+});
+
 export const sessions = pgTable('sessions', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),

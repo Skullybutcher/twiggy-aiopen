@@ -12,6 +12,7 @@ import { authenticateBearerToken } from '@/services/tokens';
 import type { GuardrailReasonCode } from '@/domain/guardrails';
 import { calculateEtaMinutes, cartPrepMinutes } from '@/domain/eta';
 import { getHoursWarning, isRestaurantOpen } from '@/domain/hours';
+import { refreshTasteProfile } from '@/services/taste-profile';
 import { cityCentres, cityInput, dietInput, ProfileNotFoundError } from '@/services/profile';
 
 const statusInput = z.enum([...ORDER_PROGRESSION, 'CANCELLED']);
@@ -142,10 +143,16 @@ export async function cancelOrder(userId: string, orderId: string, now = new Dat
     const order = await advanceOwnedOrder(userId, id, now, simSpeed);
     if (!canCancelOrder(order.status)) throw new OrderNotCancellableError(order.status);
     if (await persistTransition(userId, order, 'CANCELLED', [{ status: 'CANCELLED', at: now }])) {
-      return orderView(userId, id, now, simSpeed);
+      const [view] = await Promise.all([orderView(userId, id, now, simSpeed), updateTasteMemory(userId)]);
+      return view;
     }
   }
   throw new OrderConcurrencyError();
+}
+
+async function updateTasteMemory(userId: string) {
+  // A derived snapshot can be rebuilt on read if its refresh fails after the commerce commit.
+  await refreshTasteProfile(userId).catch(() => console.warn('Could not refresh order taste profile.'));
 }
 
 /** Shared REST auth; MCP callers use the same services with their verified user ID. */
@@ -368,7 +375,10 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
           version=version+1,updated_at=${now.toISOString()}::timestamp
         WHERE id IN (SELECT cart_id FROM claimed) AND user_id=${userId} RETURNING id
       ) SELECT id FROM placed`);
-    if (result.rows.length) return { orderId, status: 'PLACED' as OrderStatus, total: values.total, promisedEta: checked.etaMinutes, address: confirmation.address, placedAt: now, idempotent: false };
+    if (result.rows.length) {
+      await updateTasteMemory(userId);
+      return { orderId, status: 'PLACED' as OrderStatus, total: values.total, promisedEta: checked.etaMinutes, address: confirmation.address, placedAt: now, idempotent: false };
+    }
   }
   const latest = await ownedConfirmation(userId, id.data);
   if (latest.usedAt && latest.orderId) return existingPlacement(userId, latest.orderId, now);

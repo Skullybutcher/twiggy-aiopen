@@ -968,7 +968,7 @@ async function main() {
     const bridge = createGenieMcpBridge(user.id, { excludedAllergens: ['peanut'], maxEtaMinutes: null });
     try {
       const tools = await getGenieLlmTools(bridge);
-      check(Object.keys(tools).length === 7 && !Object.hasOwn(tools, 'place_order'), 'Model tool list exposes place_order or has the wrong count');
+      check(Object.keys(tools).length === 8 && Object.hasOwn(tools, 'get_personalized_recommendations') && !Object.hasOwn(tools, 'place_order'), 'Model tool list exposes place_order or has the wrong tools');
     } finally { await bridge.close(); }
   };
 
@@ -980,8 +980,8 @@ async function main() {
     const user = await account();
     const discovered = await rpc(user, 'tools/list', {});
     const tools = records(discovered.tools);
-    const names = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order'];
-    check(tools.length === 8 && names.every((name) => tools.some((tool) => tool.name === name && tool.inputSchema && tool.outputSchema)), 'MCP discovery omitted exact tool names or schemas');
+    const names = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order', 'get_personalized_recommendations'];
+    check(tools.length === names.length && names.every((name) => tools.some((tool) => tool.name === name && tool.inputSchema && tool.outputSchema)), 'MCP discovery omitted exact tool names or schemas');
     const search = await success(user, 'search_restaurants', { query: source.name, limit: 20 });
     check(records(search.restaurants).some(({ id }) => id === source.id), 'Search did not exercise the injected catalogue row');
     payloads.push(search, await success(user, 'get_menu', { restaurant_id: dish.restaurantId }),

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
 import type { SessionConstraints } from '@/domain/approval';
 import { normalizeAllergens, tightenEtaLimit } from '@/domain/guardrails';
+import { dishCard } from '@/lib/dish-card';
+import type { DishCandidate } from '@/lib/dish-card';
 import type { getSuggestions } from '@/services/suggestions';
 import type { resolveNamedOrder } from '@/services/named-order';
 import { generateGenieStep, noProviderKeysReason, routeLlm } from './llm-router';
@@ -22,6 +24,9 @@ export const genieSystemPrompt = [
   'Use exclude_allergens for the catalogue’s supported allergens: dairy, egg, gluten, peanut, shellfish, soy and tree_nut (or known aliases). Treat other exclusions as preferences without promising that the catalogue verifies them.',
   'Understand common Hinglish requests such as teekha, bina peanut, 30 minute ke andar, veg dikhao, mera order kahan hai, and cancel kar do. Reply clearly in the user’s language or English, using the same tools and explicit approval rules.',
   'Past-order suggestions are read-only catalogue data. Offer them for usual, reorder, or suggestion requests. Confirm what the user wants before changing the cart unless they explicitly requested a change.',
+  'For personal recommendations, call get_personalized_recommendations. If it returns no eligible dishes, use ordinary discovery.',
+  'When discovery or recommendations return dishes, the UI renders interactive dish cards automatically. Reply with a brief one- or two-sentence introduction. Do not repeat the dish list, prices, or bullet points.',
+  'For greetings, guardrail questions, and general conversation, reply concisely in plain text without calling dish search or recommendation tools.',
   'When a requested lookup has no eligible matches, explain any active diet or allergen restrictions and offer verified options from one broader search. Drop only the dish-name or cuisine preference. Keep the city, diet, allergens, budget, ETA, rating and spice filters intact.',
   'Look up a requested dish or cuisine before making a dietary or allergen claim about the available choices.',
   'For an explicit order and quantity, check the catalogue and use the requested quantity. If the total is over budget, give the current cap and ask whether to raise it. An explicit new rupee cap authorizes retrying the request within that cap and presenting a preview. It does not approve placement.',
@@ -136,17 +141,17 @@ export function parseFallbackIntent(message: string, latestOrderId?: string): Pr
   }
   if (/^(?:view (?:my |the )?|show (?:my |the )?)?cart[.!]?$/i.test(text)) return { tool: 'view_cart', args: {} };
   if (/^(?:preview|checkout)\b/i.test(text)) return { tool: 'preview_order', args: {} };
-  if (wantsSuggestions(text)) return null;
+  if (/\b(?:usual|reorder)\b/i.test(text)) return null;
   if (!text || classifyApprovalIntent(text) !== 'other' ||
-      /^(?:no|without|allergic|maybe|hi|hello|thanks|how|why|can|could|would|yes|add|set|remove|track|status|cancel|menu)\b/i.test(text)) return null;
+      /^(?:no|without|allergic|maybe|hi|hey|hello|thanks|how|why|can|could|would|yes|add|set|remove|track|status|cancel|menu|what(?:'s| is) my|what are my)\b/i.test(text)) return null;
   const vegetarian = /\bveg(?:etarian)?\b/i.test(text) && !/\bnon[-\s]?veg(?:etarian)?\b/i.test(text);
   const hinglishVeg = /\bveg\b/i.test(text) && /\bdikhao\b/i.test(text) && vegetarian;
   const { maxEtaMinutes, excludedAllergens } = extractGenieConstraints(message);
-  const query = text.replace(/^(?:search(?: for)?|find|browse|order|show(?: me)?|i want|i'd like)\s*/i, '')
+  const query = text.replace(/^(?:search(?: for)?|find|browse|order|show(?: me)?|suggest(?: me)?|recommend(?: me)?|i want|i'd like)\s*/i, '')
     .replace(etaPattern, '').replace(budgetPattern, '')
     .replace(/\bdikhao\b/gi, '').replace(hinglishVeg ? /\bveg\b/gi : /$^/, '')
     .split(/[,;]|\b(?:no|without|allergic to)\b/i, 1)[0]
-    .replace(/\bthat arrives\s*$/i, '').replace(/^vegetarian(?:\s+dishes)?\s*$/i, '')
+    .replace(/\bthat arrives\s*$/i, '').replace(/^(?:(?:veg(?:etarian)?\s+)?(?:dishes|food|options)|veg(?:etarian)?)\s*$/i, '')
     .replace(/^(?:some|something)\b\s*/i, '').replace(/[.!?]+$/, '').trim().slice(0, 120);
   return { tool: 'search_restaurants', args: {
     ...(query ? { query } : {}), ...(budget === undefined ? {} : { max_price: budget }),
@@ -161,6 +166,26 @@ const item = z.object({
   dishId: z.string(), name: z.string(), unitPrice: dbInt, quantity: dbInt, subtotal: dbInt, prepMinutes: dbInt,
 });
 const choice = z.object({ id: z.string(), name: z.string(), price: dbInt, etaMinutes: dbInt.nullable() });
+const recommendationsOutput = z.object({ recommendations: z.array(dishCard), coldStart: z.boolean() });
+const cardRestaurant = z.object({ id: z.string(), open: z.boolean() });
+const cardDish = z.object({ id: z.string(), price: dbInt });
+
+function dishCandidates(name: GenieTool, output: ToolArgs): DishCandidate[] {
+  if (name === 'get_personalized_recommendations') {
+    return recommendationsOutput.safeParse(output).data?.recommendations ?? [];
+  }
+  if (name === 'search_restaurants') {
+    const data = z.object({ restaurants: z.array(cardRestaurant.extend({ matchingDishes: z.array(cardDish) })) }).safeParse(output).data;
+    return data?.restaurants.flatMap((restaurant) => restaurant.open
+      ? restaurant.matchingDishes.map(({ id, price }) => ({ dishId: id, restaurantId: restaurant.id, price })) : []) ?? [];
+  }
+  if (name === 'get_menu') {
+    const data = z.object({ restaurant: cardRestaurant, permitted_dishes: z.array(cardDish) }).safeParse(output).data;
+    return data?.restaurant.open
+      ? data.permitted_dishes.map(({ id, price }) => ({ dishId: id, restaurantId: data.restaurant.id, price })) : [];
+  }
+  return [];
+}
 const cart = z.object({ items: z.array(item), total: dbInt, etaMinutes: dbInt.nullable(), warnings: z.array(z.string()) });
 export const previewPayload = z.object({
   confirmation_id: z.uuid(), expires_at: z.iso.datetime(),
@@ -254,6 +279,11 @@ function summarize(name: GenieTool, result: McpResult): string {
     const { permitted_dishes: permitted } = menuOutput.parse(output);
     return permitted.length ? permitted.map(formatChoice).join('\n') : 'No dishes match your restrictions at this restaurant.';
   }
+  if (name === 'get_personalized_recommendations') {
+    const { recommendations, coldStart } = recommendationsOutput.parse(output);
+    if (recommendations.length) return 'Here are some dishes from your past orders that fit your current rules.';
+    return coldStart ? 'I don’t have an order history to learn from yet.' : 'Your past orders don’t match your current rules.';
+  }
   if (name === 'view_cart' || name === 'add_to_cart') {
     const current = cart.parse(output);
     return current.items.length ? [
@@ -288,6 +318,7 @@ interface TurnOptions {
   emitTrace: (trace: TraceEvent) => void;
   emitCart: (cart: ToolArgs) => void;
   onPreview: (preview: PreviewPayload) => Promise<void>;
+  onDishCandidates?: (candidates: DishCandidate[], input?: ToolArgs) => void;
 }
 
 export interface HostedUsage {
@@ -308,18 +339,30 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   const maxCalls = 6;
   let calls = 0;
   let relaxationUsed = false;
-  const run = (name: GenieTool, args?: ToolArgs): Promise<McpResult> => {
+  const requestedBudget = explicitBudget(message);
+  const run = async (name: GenieTool, args?: ToolArgs): Promise<McpResult> => {
     if (calls >= maxCalls) return Promise.resolve({
       ok: false, status: 'error', reasonCode: 'STEP_LIMIT', message: 'I reached the tool limit for this turn.',
     });
     calls++;
-    return traceTool(name, () => bridge.call(name, args), options.emitTrace);
+    if (requestedBudget !== undefined && (name === 'search_restaurants' || name === 'get_menu' || name === 'get_personalized_recommendations')) {
+      const toolBudget = dbInt.positive().safeParse(args?.max_price);
+      if (args?.max_price === undefined || toolBudget.success) {
+        args = { ...args, max_price: Math.min(requestedBudget, toolBudget.data ?? Infinity) };
+      }
+    }
+    const result = await traceTool(name, () => bridge.call(name, args), options.emitTrace);
+    if (result.ok && options.onDishCandidates) {
+      const candidates = dishCandidates(name, result.output);
+      if (candidates.length) options.onDishCandidates(candidates, args);
+    }
+    return result;
   };
 
   async function invoke({ tool: name, args }: Proposal) {
     const input = { ...args };
     if (name === 'add_to_cart') {
-      if (input.max_total !== explicitBudget(message)) delete input.max_total;
+      if (input.max_total !== requestedBudget) delete input.max_total;
       if (!replacementPattern.test(message)) delete input.replace_cart;
     }
     if (name === 'preview_order') {
@@ -438,6 +481,15 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     return finish(preview.ok ? summarize('preview_order', preview) : 'The item was added, but I couldn’t prepare a preview. ' + preview.message);
   }
 
+  if (options.onDishCandidates && /^\s*(?:what should (?:i|we) eat|(?:order|show|suggest) (?:my|our) usual|(?:suggest|recommend) (?:something|a dish)(?: for me)?)[.!?]*\s*$/i.test(message)) {
+    const recommendations = await run('get_personalized_recommendations', { limit: 5 });
+    if (recommendations.ok && dishCandidates('get_personalized_recommendations', recommendations.output).length) {
+      return { provider: 'fallback', text: summarize('get_personalized_recommendations', recommendations) };
+    }
+    const discovery = await run('search_restaurants', { limit: 5, max_price: options.profile?.defaultBudget });
+    return { provider: 'fallback', text: summarize('search_restaurants', discovery) };
+  }
+
   // Find a real blocked dish for the demo instead of inventing a catalogue ID.
   if (/^add a peanut dish to my cart[.!]?$/i.test(message.trim()) && constraints.excludedAllergens.includes('peanut')) {
     const current = await run('view_cart');
@@ -473,6 +525,8 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
       if (proposal.tool === 'view_cart' && result.ok && !cart.parse(result.output).items.length && options.suggestions?.length) {
         text += `\n${formatSuggestions(options.suggestions)}`;
       }
+    } else if (options.profile && /\b(?:my|active)\b.*\b(?:diet|allergens?|rules|budget)\b/i.test(message)) {
+      text = `Your diet is ${options.profile.diet}. Profile allergens to avoid: ${options.profile.allergens.join(', ') || 'none'}. Your default budget is ₹${options.profile.defaultBudget}.`;
     } else if (wantsSuggestions(message)) {
       text = formatSuggestions(options.suggestions ?? []);
     } else if (wantsLatestOrder(message)) {

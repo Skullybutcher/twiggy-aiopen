@@ -7,6 +7,9 @@ import { createGenieMcpBridge, executeApprovedPlaceOrder, genieToolNames } from 
 import { getDb } from '@/db';
 import { chatMessages, chatSessions, orders } from '@/db/schema';
 import { classifyApprovalIntent } from '@/domain/approval';
+import { tightenEtaLimit } from '@/domain/guardrails';
+import { dishCard } from '@/lib/dish-card';
+import type { DishCandidate, DishCard } from '@/lib/dish-card';
 import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/auth';
 import { rateLimit } from '@/lib/rate-limit';
 import {
@@ -17,6 +20,7 @@ import type { ChatSession } from '@/services/chat-session';
 import { getProfile } from '@/services/profile';
 import { resolveNamedOrder } from '@/services/named-order';
 import { getSuggestions } from '@/services/suggestions';
+import { verifyDishCards } from '@/services/search';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -34,6 +38,7 @@ const object = z.record(z.string(), z.unknown());
 const storedTurn = z.object({
   provider: z.enum(['gemini', 'groq', 'fallback']),
   model: z.string().max(96).optional(),
+  uiCards: z.array(dishCard).max(5).optional(),
   fallbackReason: z.string().max(160).optional(),
   trace: z.array(z.object({
     id: z.uuid(), tool: z.string(), status: z.enum(['ok', 'blocked', 'error']),
@@ -169,9 +174,9 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function emitReply(emit: Emit, text: string, messageId: string, { provider, model, fallbackReason, placedOrderId, usage }: StoredTurn) {
+function emitReply(emit: Emit, text: string, messageId: string, { provider, model, fallbackReason, placedOrderId, usage, uiCards }: StoredTurn) {
   for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
-  emit('done', { provider, model, messageId, fallbackReason, placedOrderId, usage });
+  emit('done', { provider, model, messageId, fallbackReason, placedOrderId, usage, uiCards });
 }
 
 async function replayTurn(session: ChatSession, replyId: string) {
@@ -184,6 +189,9 @@ async function replayTurn(session: ChatSession, replyId: string) {
     });
   }
   const replay = storedTurn.parse(message.traceJson);
+  if (replay.uiCards?.length) {
+    replay.uiCards = await verifyDishCards(session.userId, replay.uiCards, session).catch(() => []);
+  }
   return stream(async (emit) => {
     emit('session', sessionPayload(session));
     for (const trace of replay.trace) emit('trace', trace);
@@ -290,6 +298,11 @@ async function runClaimedTurn(
           }
           const bridge = createGenieMcpBridge(userId, session);
           try {
+            const candidates: DishCandidate[] = [];
+            const filters = z.object({ exclude_allergens: z.array(z.string()).optional(), max_eta_minutes: z.number().optional(), max_price: z.number().optional() });
+            const excludedAllergens = [...session.excludedAllergens];
+            let maxEtaMinutes = session.maxEtaMinutes;
+            let maxPrice: number | undefined;
             const [allowHosted, profile, suggestions, recent] = await Promise.all([
               hostedAllowance(userId).catch(() => false),
               getProfile(userId).catch(() => null),
@@ -308,6 +321,13 @@ async function runClaimedTurn(
                 hasDeliveryAddress: Boolean(profile.address),
               } : undefined,
               emitTrace: auditTrace,
+              onDishCandidates: (found, input) => {
+                candidates.push(...found);
+                const parsed = filters.safeParse(input ?? {}).data;
+                excludedAllergens.push(...parsed?.exclude_allergens ?? []);
+                maxEtaMinutes = tightenEtaLimit(maxEtaMinutes, parsed?.max_eta_minutes);
+                if (parsed?.max_price !== undefined) maxPrice = Math.min(maxPrice ?? Infinity, parsed.max_price);
+              },
               emitCart: (cart) => { saved.cart = cart; emit('cart', cart); },
               onPreview: async (preview) => {
                 session = await setPendingConfirmation(userId, session.id, {
@@ -319,6 +339,17 @@ async function runClaimedTurn(
               },
             });
             text = turn.text;
+            const triedCartUpdate = saved.trace.some(({ tool }) => tool === 'add_to_cart');
+            if (!triedCartUpdate && !saved.preview && candidates.length) {
+              const cards = await verifyDishCards(userId, candidates, { excludedAllergens, maxEtaMinutes, maxPrice }).catch(() => []);
+              if (cards.length) {
+                saved.uiCards = cards;
+                const explanation = text.split(' These alternatives match your filters:', 1)[0].split('\nThese alternatives match your filters:', 1)[0];
+                text = explanation !== text ? `${explanation} Here are options that fit your rules.`
+                  : cards.some(({ memoryReason }) => memoryReason) ? 'Your usual dishes are below, filtered by your current rules.'
+                  : `Here are dishes that fit your rules${cards.every(({ restaurantId }) => restaurantId === cards[0].restaurantId) ? ` from ${cards[0].restaurantName}` : ''}.`;
+              }
+            }
             saved.provider = turn.provider;
             saved.model = turn.model ?? 'offline';
             saved.fallbackReason = turn.fallbackReason;
@@ -372,14 +403,23 @@ export async function GET(request: Request): Promise<Response> {
     try {
       const cart = await bridge.call('view_cart');
       if (!cart.ok) return jsonError(cart.message, 503);
+      const liveCards = await verifyDishCards(user.userId, session.messages.flatMap(({ traceJson }) =>
+        storedTurn.safeParse(traceJson).data?.uiCards ?? []), session, 150).catch(() => []);
+      const cardsById = new Map(liveCards.map((card) => [card.dishId, card]));
       const messages = session.messages.map(({ traceJson, ...message }) => {
         const turn = storedTurn.safeParse(traceJson);
+        const uiCards = turn.data?.uiCards?.flatMap((card): DishCard[] => {
+          const live = cardsById.get(card.dishId);
+          return live && live.restaurantId === card.restaurantId && live.price === card.price
+            ? [{ ...live, memoryReason: card.memoryReason }] : [];
+        });
         return {
           ...message,
           traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null,
           ...(turn.success ? {
             provider: turn.data.provider, model: turn.data.model, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview,
             placedOrderId: turn.data.placedOrderId,
+            uiCards: uiCards?.length ? uiCards : undefined,
           } : {}),
         };
       });

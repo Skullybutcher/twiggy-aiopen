@@ -11,6 +11,8 @@ import {
 } from '@/services/orders';
 import { dietInput, ProfileNotFoundError } from '@/services/profile';
 import { getRestaurantMenu, menuFilters, RestaurantNotFoundError, searchFilters, searchRestaurants } from '@/services/search';
+import { getPersonalizedRecommendations } from '@/services/taste-profile';
+import { dishCard } from '@/lib/dish-card';
 
 const excludedAllergens = z.array(z.string().trim().min(1)).optional();
 const minutes = z.number().int().nonnegative();
@@ -48,6 +50,7 @@ function cartPayload({ excludedAllergens, maxEtaMinutes, ...cart }: Awaited<Retu
 const toolNames = [
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
   'preview_order', 'place_order', 'track_order', 'cancel_order',
+  'get_personalized_recommendations',
 ] as const;
 type ToolName = typeof toolNames[number];
 
@@ -195,6 +198,18 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
 
 export function registerTools(server: McpServer): void {
   auditToolCalls(server);
+  registerTool(server, 'get_personalized_recommendations', {
+    description: 'Suggest dishes from the user’s past orders under their current safety rules. This tool only reads data and never adds to the cart.',
+    inputSchema: z.strictObject({
+      limit: z.union([z.literal(3), z.literal(5)]).optional(),
+      exclude_allergens: excludedAllergens,
+      max_eta_minutes: z.number().int().positive().optional(),
+      max_price: z.number().int().positive().optional(),
+    }),
+    outputSchema: z.object({ recommendations: z.array(dishCard), coldStart: z.boolean() }),
+  }, (auth, input) => getPersonalizedRecommendations(auth.userId, {
+    limit: input.limit, excludedAllergens: input.exclude_allergens, maxEtaMinutes: input.max_eta_minutes, maxPrice: input.max_price,
+  }));
 
   registerTool(server, 'search_restaurants', {
     description: 'Find restaurants and matching dishes that meet the user’s dietary and allergen requirements.',

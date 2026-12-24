@@ -16,7 +16,7 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 ## Five-minute review
 
 1. Sign up on the live app and set your city to Bengaluru. In chat, enter `search vegetarian under 250`, then use `add <dish_id>` with an ID from the results. Enter `preview`, review the safety receipt, and approve before opening **Orders**.
-2. Create a token under **Tokens**. Connect an MCP client using the examples below. Run `tools/list` to see the eight tool schemas, then call `search_restaurants` with `{"veg_only":true,"limit":2}`.
+2. Create a token under **Tokens**. Connect an MCP client using the examples below. Run `tools/list` to see the nine tool schemas, then call `search_restaurants` with `{"veg_only":true,"limit":2}`.
 3. See the recorded **40/40** offline contract results and the full route and tool reference. [Offline scorecard](reports/eval-scorecard.md) · [Technical specification](docs/SPEC.md)
 
 ## Local quickstart

@@ -1,6 +1,6 @@
 # Twiggy Genie architecture
 
-Next.js App Router serves the browser UI, REST routes, and the stateless Streamable HTTP MCP endpoint. Neon PostgreSQL stores application state, accessed through Drizzle over Neon HTTP. The eight MCP tools use typed input and output schemas and call the same commerce services as REST. Genie calls the same `/mcp` handler through an in-process bridge with a short-lived bearer token. The bridge and model carry tool arguments and results. The commerce services and domain rules make the safety decisions. [MCP tools](src/mcp/tools.ts) · [MCP bridge](src/agent/mcp-bridge.ts)
+Next.js App Router serves the browser UI, REST routes, and the stateless Streamable HTTP MCP endpoint. Neon PostgreSQL stores application state, accessed through Drizzle over Neon HTTP. The nine MCP tools use typed input and output schemas and call shared services. Genie calls the same `/mcp` handler through an in-process bridge with a short-lived bearer token. The bridge and model carry tool arguments and results. The commerce services and domain rules make the safety decisions. [MCP tools](src/mcp/tools.ts) · [MCP bridge](src/agent/mcp-bridge.ts)
 
 ```mermaid
 flowchart LR
@@ -45,7 +45,9 @@ Placement checks ownership, expiry, staleness, token spend limit, and applicable
 
 ## Genie approval and model routing
 
-The model sees seven tools. The server keeps `place_order` outside that set and calls it after the approval gate accepts an explicit confirmation. Database-backed `chat_sessions` store pending confirmations and tighten-only constraints across reloads and serverless cold starts. New safety constraints invalidate the pending preview.
+The model sees eight tools. The server keeps `place_order` outside that set and calls it after the approval gate accepts an explicit confirmation. Database-backed `chat_sessions` store pending confirmations and tighten-only constraints across reloads and serverless cold starts. New safety constraints invalidate the pending preview.
+
+`user_taste_profile` stores one hidden summary per user with dish, restaurant, and cuisine rankings plus quantity-weighted average unit price. Successful placements and cancellations refresh it after the commerce commit. Recommendations read committed history when the summary is missing or stale, then check current catalogue, profile, and chat constraints. Chat projects verified tool matches into `uiCards` and sends card mutations through the cart API. [Taste profile](src/services/taste-profile.ts) · [Migration](src/db/migrations/0001_user_taste_profile.sql)
 
 An order above ₹2,000 requires a distinct second confirmation. The first acknowledgement sets the prompt flag through a compare-and-set update. Durable `requestId` deduplication replays a completed response and prevents a retry of the first acknowledgement from becoming the second. External MCP callers use the separate tool contract with a valid confirmation ID and, above ₹2,000, `high_value_ack: true`. [Approval rules](src/domain/approval.ts) · [Chat session service](src/services/chat-session.ts) · [Chat route](src/app/api/chat/route.ts)
 
