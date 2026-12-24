@@ -1,6 +1,7 @@
 'use client';
 
 import AuthShell from '@/components/account/AuthShell';
+import DemoButton from '@/components/account/DemoButton';
 import styles from '@/components/account/account.module.css';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -45,6 +46,10 @@ export default function LoginPage() {
         <p className={styles.feedback} role="status">{status}</p>
         <button className={styles.primary} type="submit" disabled={busy}>{busy ? 'Logging in…' : 'Sign in'}</button>
       </form>
+      <div className={styles.authDemo}>
+        <span>or</span>
+        <DemoButton className={styles.secondary} errorClassName={styles.error} disabled={busy} />
+      </div>
     </AuthShell>
   );
 }

@@ -103,7 +103,7 @@ For implementation details, see [Architecture](ARCHITECTURE.md) and the [Technic
 
 ## Reviewer access
 
-In an incognito window, select **Try the demo** on `/` to start an isolated session. From `/login`, return to the home page to use that button. The demo defaults to Hyderabad, veg, peanut excluded, and ₹500. You can also create a disposable account at `/signup`.
+In an incognito window, select **Try the demo** on either `/` or `/login` to start an isolated session. The demo defaults to Hyderabad, veg, peanut excluded, and ₹500. You can also create a disposable account at `/signup`.
 
 Automated MCP clients can provision an isolated account using the exact public contract. The response shape is {"token":"..."}.
 

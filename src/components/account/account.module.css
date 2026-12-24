@@ -453,6 +453,10 @@ label.field,
 .authForm .primary { min-height: 42px; width: 100%; }
 .authForm .error, .authForm .feedback { margin: 0; }
 .authForm .feedback:empty { display: none; }
+.authDemo { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
+.authDemo > span { text-align: center; color: var(--ink-muted); font-size: 12px; }
+.authDemo .secondary { min-height: 42px; width: 100%; }
+.authDemo .error { margin: 0; }
 .authNote { margin: var(--space-6) 0 0; padding-top: var(--space-4); border-top: 1px solid var(--border); color: var(--ink-muted); font-size: 12px; line-height: 16px; }
 
 @media (max-width: 1023px) {
