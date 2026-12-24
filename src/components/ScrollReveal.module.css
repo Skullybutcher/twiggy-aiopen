@@ -1,0 +1,25 @@
+.reveal[data-reveal='pending'] {
+  opacity: 0;
+  transform: translateY(16px);
+}
+
+.reveal[data-reveal='visible'] {
+  transition-property: opacity, transform;
+  transition-duration: 500ms;
+  transition-timing-function: ease-out;
+  transition-delay: var(--reveal-delay, 0ms);
+}
+
+.reveal[data-reveal]:focus-within {
+  opacity: 1;
+  transform: none;
+  transition-property: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal[data-reveal] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}

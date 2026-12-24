@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import DemoButton from '@/components/account/DemoButton';
+import ScrollReveal from '@/components/ScrollReveal';
 import GuardrailSandbox from './GuardrailSandbox';
 import OrderWalkthrough from './OrderWalkthrough';
 import styles from './home.module.css';
@@ -28,9 +29,9 @@ export default function HomePage({ heroBackground }: { heroBackground: ReactNode
 
   return (
     <div className={styles.home}>
-      <div className={styles.container}>
-        <section className={styles.hero} aria-labelledby="welcome-title">
-          {heroBackground}
+      <section className={styles.hero} aria-labelledby="welcome-title">
+        {heroBackground}
+        <div className={`${styles.container} ${styles.heroContent}`}>
           <div className={styles.intro}>
             <h1 id="welcome-title">Dinner sorted. Your rules respected.</h1>
             <p className={styles.lead}>Every dish is checked against your diet, allergens, and budget cap before an order is ever staged.</p>
@@ -42,24 +43,28 @@ export default function HomePage({ heroBackground }: { heroBackground: ReactNode
             <DemoButton className={styles.primary} />
           </div>
           <GuardrailSandbox />
-        </section>
+        </div>
+      </section>
+      <div className={styles.container}>
         <OrderWalkthrough />
       </div>
-      <footer className={styles.footer}>
-        <div className={styles.container}>
-          <ul className={styles.cities} aria-label="Delivery cities">
-            {cities.map((city) => <li key={city}>{city}</li>)}
-          </ul>
-          <Link className={`${styles.quietLink} tabular-nums`} href="/tokens">Connect Claude or Cursor via /mcp <span aria-hidden="true">→</span></Link>
-          <div className={styles.account}>
-            <span role="status">{sessionLabels[session]}</span>
-            <Link className={styles.quietLink} href={session === 'signed-in' ? '/profile' : '/signup'}>
-              {session === 'signed-in' ? 'Open my profile' : 'Create your profile'}
-            </Link>
-            <Link className={styles.quietLink} href="/login">Log in</Link>
+      <ScrollReveal>
+        <footer className={styles.footer}>
+          <div className={styles.container}>
+            <ul className={styles.cities} aria-label="Delivery cities">
+              {cities.map((city) => <li key={city}>{city}</li>)}
+            </ul>
+            <Link className={`${styles.quietLink} tabular-nums`} href="/tokens">Connect Claude or Cursor via /mcp <span aria-hidden="true">→</span></Link>
+            <div className={styles.account}>
+              <span role="status">{sessionLabels[session]}</span>
+              <Link className={styles.quietLink} href={session === 'signed-in' ? '/profile' : '/signup'}>
+                {session === 'signed-in' ? 'Open my profile' : 'Create your profile'}
+              </Link>
+              <Link className={styles.quietLink} href="/login">Log in</Link>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      </ScrollReveal>
     </div>
   );
 }

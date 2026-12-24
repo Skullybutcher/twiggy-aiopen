@@ -23,11 +23,18 @@
   isolation: isolate;
   overflow: hidden;
   display: grid;
+  align-items: center;
+  min-height: calc(100svh - 56px);
+  padding-block: var(--space-8);
+}
+
+.heroContent {
+  position: relative;
+  z-index: 10;
+  display: grid;
   grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
   align-items: center;
   gap: var(--space-8);
-  min-height: 790px;
-  padding-block: var(--space-16);
 }
 
 .hero::after {
@@ -38,11 +45,6 @@
   z-index: 1;
   pointer-events: none;
   background: linear-gradient(transparent, var(--bg));
-}
-
-.hero > :not(canvas) {
-  position: relative;
-  z-index: 10;
 }
 
 .intro {
@@ -316,6 +318,11 @@
   gap: var(--space-6);
 }
 
+.revealCard {
+  display: grid;
+  min-width: 0;
+}
+
 .traceCard,
 .receipt {
   min-width: 0;
@@ -489,7 +496,7 @@
   }
 
   .hero {
-    min-height: 600px;
+    min-height: calc(100svh - 100px);
   }
 
   .intro h1 {
@@ -499,13 +506,9 @@
 }
 
 @media (max-width: 799px) {
-  .hero,
+  .heroContent,
   .walkthroughGrid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .hero {
-    min-height: 0;
   }
 }
 
@@ -514,9 +517,16 @@
     padding-inline: var(--space-4);
   }
 
-  .hero,
   .walkthrough {
     padding-block: var(--space-8);
+  }
+
+  .hero {
+    padding-block: 10px;
+  }
+
+  .heroContent, .intro {
+    gap: var(--space-4);
   }
 
   .intro h1 {
