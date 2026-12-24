@@ -2,6 +2,7 @@
 
 import AuthShell from '@/components/account/AuthShell';
 import DemoButton from '@/components/account/DemoButton';
+import FoodSilhouettesBackground from '@/components/FoodSilhouettesBackground';
 import styles from '@/components/account/account.module.css';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -32,7 +33,7 @@ export default function LoginPage() {
     }
   }
   return (
-    <AuthShell mode="login">
+    <AuthShell mode="login" background={<FoodSilhouettesBackground />}>
       <form className={styles.authForm} onSubmit={submit} aria-busy={busy}>
         <div className={styles.field}>
           <label htmlFor="email">Email address</label>

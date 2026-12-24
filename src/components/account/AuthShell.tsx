@@ -4,9 +4,14 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { TwiggyMark } from '@/components/brand/TwiggyMark';
 import styles from './account.module.css';
 
-export default function AuthShell({ mode, children }: { mode: 'login' | 'signup'; children: ReactNode }) {
+export default function AuthShell({ mode, background, children }: {
+  mode: 'login' | 'signup';
+  background?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section className={styles.authPage} aria-labelledby="auth-title">
+      {background}
       <header className={styles.authBar}>
         <Link className={styles.quietLink} href="/">← Back to Twiggy</Link>
         <ThemeToggle />

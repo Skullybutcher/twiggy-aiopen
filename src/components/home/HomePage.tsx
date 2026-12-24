@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import DemoButton from '@/components/account/DemoButton';
 import GuardrailSandbox from './GuardrailSandbox';
 import OrderWalkthrough from './OrderWalkthrough';
@@ -15,7 +16,7 @@ const sessionLabels = {
   error: 'Session check unavailable. You can try logging in.',
 };
 
-export default function HomePage() {
+export default function HomePage({ heroBackground }: { heroBackground: ReactNode }) {
   const [session, setSession] = useState<keyof typeof sessionLabels>('loading');
   useEffect(() => {
     const controller = new AbortController();
@@ -29,6 +30,7 @@ export default function HomePage() {
     <div className={styles.home}>
       <div className={styles.container}>
         <section className={styles.hero} aria-labelledby="welcome-title">
+          {heroBackground}
           <div className={styles.intro}>
             <h1 id="welcome-title">Dinner sorted. Your rules respected.</h1>
             <p className={styles.lead}>Every dish is checked against your diet, allergens, and budget cap before an order is ever staged.</p>

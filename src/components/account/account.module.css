@@ -410,6 +410,12 @@ label.field,
   display: grid;
   grid-template-rows: auto 1fr;
   min-height: 100svh;
+  isolation: isolate;
+}
+
+.authBar, .authContent {
+  position: relative;
+  z-index: 10;
 }
 
 .authBar {

@@ -1,5 +1,6 @@
 import HomePage from '@/components/home/HomePage';
+import FoodSilhouettesBackground from '@/components/FoodSilhouettesBackground';
 
 export default function Page() {
-  return <HomePage />;
+  return <HomePage heroBackground={<FoodSilhouettesBackground contained />} />;
 }
