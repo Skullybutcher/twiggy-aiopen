@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { IBM_Plex_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { headers } from 'next/headers';
 import { Navbar } from '@/components/Navbar';
+import { getSessionUser } from '@/services/auth';
 import './globals.css';
 
 const sans = Plus_Jakarta_Sans({
@@ -28,7 +30,9 @@ export const metadata: Metadata = {
   description: 'A little less deciding. A little more delicious. Set up your Twiggy Genie profile.',
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const request = new Request('http://localhost/', { headers: await headers() });
+  const user = await getSessionUser(request).catch(() => null);
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
@@ -36,7 +40,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       </head>
       <body>
         <a className="skip-link" href="#main">Skip to content</a>
-        <Navbar />
+        <Navbar key={user?.userId ?? 'guest'} email={user?.email ?? null} />
         <main id="main" tabIndex={-1}>{children}</main>
         <footer className="site-footer"><span>Twiggy Genie</span><span>Good food starts with you.</span></footer>
       </body>

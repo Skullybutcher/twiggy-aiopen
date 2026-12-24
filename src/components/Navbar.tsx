@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, useId, useRef, useState } from 'react';
 import { TwiggyMark } from '@/components/brand/TwiggyMark';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import styles from './Navbar.module.css';
@@ -11,7 +11,6 @@ const links = [
   { href: '/chat', label: 'Chat' },
   { href: '/restaurants', label: 'Restaurants' },
   { href: '/orders', label: 'Orders' },
-  { href: '/profile', label: 'Profile' },
   { href: '/tokens', label: 'Tokens' },
 ];
 
@@ -28,11 +27,73 @@ type NavProfile = {
   allergens: string[];
 };
 
-export function Navbar() {
+function displayName(email: string): string {
+  if (/^demo_[0-9a-f-]{36}@twiggy\.local$/i.test(email)) return 'Demo account';
+  const localPart = email.slice(0, email.lastIndexOf('@')).split('+')[0];
+  const words = localPart.replace(/[._-]+/g, ' ').trim();
+  return words.replace(/(^|\s)\p{L}/gu, (letter) => letter.toUpperCase()) || 'Twiggy account';
+}
+
+export function Navbar({ email }: { email: string | null }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [profile, setProfile] = useState<NavProfile | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
+  const [openPath, setOpenPath] = useState<string>();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+  const account = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const accountEmail = signedOut ? null : email;
+  const open = Boolean(accountEmail) && openPath !== undefined && openPath === pathname;
+  const name = accountEmail ? displayName(accountEmail) : '';
+  const initials = name.split(/\s+/).slice(0, 2).map((word) => [...word][0]).join('').toUpperCase();
 
   useEffect(() => {
+    setOpenPath(undefined);
+    setLogoutError('');
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !account.current?.contains(event.target)) setOpenPath(undefined);
+    }
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpenPath(undefined);
+      trigger.current?.focus();
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [open]);
+
+  async function logOut() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError('');
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Logout failed');
+      setSignedOut(true);
+      setOpenPath(undefined);
+      router.replace('/');
+      router.refresh();
+    } catch {
+      setLogoutError('Couldn’t log out. Please try again.');
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!accountEmail) return;
     let request: AbortController | undefined;
 
     async function refreshProfile() {
@@ -55,10 +116,10 @@ export function Navbar() {
       request?.abort();
       window.removeEventListener('focus', refreshProfile);
     };
-  }, [pathname]);
+  }, [accountEmail, pathname]);
 
   const exclusions = profile?.allergens.map((allergen) => allergen.replaceAll('_', ' ')).join(', ');
-  const safetySummary = profile
+  const safetySummary = accountEmail && profile
     ? [profile.city, dietLabels[profile.diet], exclusions && `Avoid: ${exclusions}`].filter(Boolean).join(' · ')
     : '';
 
@@ -93,13 +154,26 @@ export function Navbar() {
           )}
           <div className={styles.controls}>
             <ThemeToggle />
-            {profile ? (
-              <Link href="/profile">Account</Link>
+            {accountEmail ? (
+              <div className={styles.account} ref={account}>
+                <button type="button" className={styles.avatar} ref={trigger} aria-label="Account"
+                  aria-expanded={open} aria-controls={panelId} onClick={() => setOpenPath(open ? undefined : pathname)}>
+                  <span aria-hidden="true">{initials}</span>
+                </button>
+                <div id={panelId} className={styles.accountPanel} hidden={!open}>
+                  <div className={styles.identity}>
+                    <strong>{name}</strong>
+                    <span>{accountEmail}</span>
+                  </div>
+                  <Link href="/profile" onClick={() => setOpenPath(undefined)}>View Profile</Link>
+                  <button type="button" disabled={loggingOut} onClick={() => void logOut()}>
+                    {loggingOut ? 'Logging out…' : 'Log out'}
+                  </button>
+                  {logoutError && <p className={styles.logoutError} role="alert">{logoutError}</p>}
+                </div>
+              </div>
             ) : (
-              <>
-                <Link href="/login">Log in</Link>
-                <Link href="/signup">Sign up</Link>
-              </>
+              <Link href="/login" className={styles.login}>Log in</Link>
             )}
           </div>
         </div>

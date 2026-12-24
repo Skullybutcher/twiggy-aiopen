@@ -26,6 +26,7 @@ export default function DemoButton({ className, errorClassName, disabled }: {
       const result = await response.json() as { redirectTo?: string };
       if (result.redirectTo !== '/chat') throw new Error('Invalid demo response');
       router.push(result.redirectTo);
+      router.refresh();
     } catch {
       setError('Couldn’t start the demo. Check your connection and try again.');
       setBusy(false);

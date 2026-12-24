@@ -1,4 +1,6 @@
 .header {
+  position: relative;
+  z-index: 5;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
@@ -106,6 +108,101 @@
   flex: none;
   align-items: center;
   gap: var(--space-4);
+}
+
+.controls .login,
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.controls .login {
+  padding-inline: 14px;
+}
+
+.avatar {
+  width: 44px;
+  padding: 0;
+  background: var(--primary-soft);
+  color: var(--on-primary-soft);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.controls .login:hover,
+.avatar:hover,
+.avatar[aria-expanded='true'] {
+  border-color: var(--primary);
+}
+
+.account {
+  position: relative;
+}
+
+.accountPanel {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  width: min(18rem, calc(100vw - 2rem));
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.identity {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.identity span {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.accountPanel a,
+.accountPanel button {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.accountPanel a:hover,
+.accountPanel button:enabled:hover {
+  background: var(--surface-high);
+}
+
+.accountPanel button:disabled {
+  color: var(--ink-muted);
+  cursor: wait;
+}
+
+.logoutError {
+  margin: 4px 10px;
+  color: var(--error);
+  font-size: 13px;
 }
 
 @media (max-width: 1023px) {
