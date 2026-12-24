@@ -33,6 +33,7 @@ type TurnInput = z.infer<typeof turnInput>;
 const object = z.record(z.string(), z.unknown());
 const storedTurn = z.object({
   provider: z.enum(['gemini', 'groq', 'fallback']),
+  model: z.string().max(96).optional(),
   fallbackReason: z.string().max(160).optional(),
   trace: z.array(z.object({
     id: z.uuid(), tool: z.string(), status: z.enum(['ok', 'blocked', 'error']),
@@ -168,9 +169,9 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function emitReply(emit: Emit, text: string, messageId: string, { provider, fallbackReason, placedOrderId, usage }: StoredTurn) {
+function emitReply(emit: Emit, text: string, messageId: string, { provider, model, fallbackReason, placedOrderId, usage }: StoredTurn) {
   for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
-  emit('done', { provider, messageId, fallbackReason, placedOrderId, usage });
+  emit('done', { provider, model, messageId, fallbackReason, placedOrderId, usage });
 }
 
 async function replayTurn(session: ChatSession, replyId: string) {
@@ -213,7 +214,7 @@ async function runClaimedTurn(
   let session: ChatSession = original;
   const userId = session.userId;
   const message = input.message ?? '';
-  const saved: StoredTurn = { provider: 'fallback', trace: [] };
+  const saved: StoredTurn = { provider: 'fallback', model: 'offline', trace: [] };
   let text = '';
   const emitSession = () => emit('session', sessionPayload(session));
   const auditTrace = (entry: TraceEvent) => {
@@ -319,6 +320,7 @@ async function runClaimedTurn(
             });
             text = turn.text;
             saved.provider = turn.provider;
+            saved.model = turn.model ?? 'offline';
             saved.fallbackReason = turn.fallbackReason;
             saved.usage = turn.usage;
           } finally {
@@ -376,7 +378,7 @@ export async function GET(request: Request): Promise<Response> {
           ...message,
           traceJson: turn.success ? turn.data.trace : Array.isArray(traceJson) ? traceJson : null,
           ...(turn.success ? {
-            provider: turn.data.provider, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview,
+            provider: turn.data.provider, model: turn.data.model, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview,
             placedOrderId: turn.data.placedOrderId,
           } : {}),
         };

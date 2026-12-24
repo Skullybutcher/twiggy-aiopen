@@ -7,7 +7,7 @@ import { normalizeAllergens, tightenEtaLimit } from '@/domain/guardrails';
 import type { getSuggestions } from '@/services/suggestions';
 import type { resolveNamedOrder } from '@/services/named-order';
 import { generateGenieStep, noProviderKeysReason, routeLlm } from './llm-router';
-import type { GenieProvider, Routed } from './llm-router';
+import type { GenieProvider, ProviderStage, Routed } from './llm-router';
 import { genieToolNames, getGenieLlmTools } from './mcp-bridge';
 import type { GenieMcpBridge, GenieTool, McpResult, McpTool, ToolArgs } from './mcp-bridge';
 
@@ -298,7 +298,7 @@ export interface HostedUsage {
 }
 
 export async function runGenieTurn(options: TurnOptions): Promise<{
-  provider: GenieProvider; text: string; fallbackReason?: string; usage?: HostedUsage[];
+  provider: GenieProvider; text: string; model?: string; fallbackReason?: string; usage?: HostedUsage[];
 }> {
   const { bridge, message } = options;
   const usage: HostedUsage[] = [];
@@ -486,6 +486,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     }
     return {
       provider: 'fallback' as const,
+      model: 'offline',
       ...(fallbackReason ? { fallbackReason } : {}),
       ...(usage.length ? { usage } : {}),
       text,
@@ -510,19 +511,24 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   const system = `${genieSystemPrompt}\nCurrent cart and chat restrictions, for reference: ${context}`;
   let last: { name: GenieTool; result: McpResult } | undefined;
   let provider: Exclude<GenieProvider, 'fallback'> = 'gemini';
+  let stage: ProviderStage = 'primary';
+  let model = '';
   let fallbackReason: string | undefined;
   let respondOnly = false;
   let providerTimeLeft = 36000;
   let observedCart = initialCart;
-  const reply = (text: string) => ({ provider, text, usage, ...(fallbackReason ? { fallbackReason } : {}) });
+  const reply = (text: string) => ({ provider, model, text, usage, ...(fallbackReason ? { fallbackReason } : {}) });
 
   while ((respondOnly || calls < maxCalls) && providerTimeLeft > 0) {
     const routed: Routed<Awaited<ReturnType<typeof generateGenieStep>>> = await routeLlm(
-      async (candidate, key) => {
+      async (candidate, key, modelId) => {
         const started = Date.now();
         try {
-          const step = await generateGenieStep(candidate, key, system, messages, tools,
-            AbortSignal.timeout(Math.max(0, providerTimeLeft)), respondOnly);
+          // Give every candidate a real attempt even when an earlier provider exhausted the soft budget.
+          const timeoutMs = Math.max(4000, Math.min(providerTimeLeft, candidate === 'gemini' ? 8000 : 12000));
+          const step = await generateGenieStep(candidate, key, modelId, system, messages, tools,
+            AbortSignal.timeout(timeoutMs), respondOnly);
+          if (!step.text.trim() && !step.toolCalls.length) throw new Error('Empty provider reply');
           usage.push({
             provider: candidate, model: step.response.modelId,
             inputTokens: step.totalUsage.inputTokens ?? null, outputTokens: step.totalUsage.outputTokens ?? null,
@@ -535,13 +541,16 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
           providerTimeLeft -= Date.now() - started;
         }
       },
-      keys, provider, last ? 'tool_followup' : 'initial',
+      keys, stage, last ? 'tool_followup' : 'initial',
     );
     if (routed.fallbackReason) {
-      fallbackReason = fallbackReason ? `${fallbackReason} · ${routed.fallbackReason}` : routed.fallbackReason;
+      fallbackReason = [...new Set([fallbackReason, routed.fallbackReason].flatMap((reason) => reason?.split(' · ') ?? []))]
+        .join(' · ').slice(0, 160);
     }
     if (routed.provider === 'fallback') break;
     provider = routed.provider;
+    stage = routed.stage;
+    model = routed.model;
     const step = routed.output;
     const modelText = step.text.trim();
     const text = guardOrderClaim(modelText);
@@ -591,6 +600,6 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     messages.push({ role: 'tool', content: outputs });
     if (!respondOnly && calls >= maxCalls && text) return reply(text);
   }
-  if (last) return reply(summarize(last.name, last.result));
+  if (last) return { provider: 'fallback', model: 'offline', text: summarize(last.name, last.result), usage, fallbackReason };
   return fallback(fallbackReason);
 }

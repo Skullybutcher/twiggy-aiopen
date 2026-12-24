@@ -2,89 +2,110 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createGroq } from '@ai-sdk/groq';
 import { generateText } from 'ai';
 import type { ModelMessage, ToolSet } from 'ai';
+import { setTimeout as delay } from 'node:timers/promises';
 
 type HostedProvider = 'gemini' | 'groq';
 export type GenieProvider = HostedProvider | 'fallback';
+export type ProviderStage = 'primary' | 'secondary' | 'groq';
 export interface ProviderKeys {
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
 }
 
-const geminiModel = 'gemini-3.5-flash-lite';
-const groqModel = 'openai/gpt-oss-20b';
-const modelName = (provider: HostedProvider) => {
-  const configured = provider === 'gemini' ? process.env.GEMINI_MODEL : process.env.GROQ_MODEL;
-  return configured?.trim() || (provider === 'gemini' ? geminiModel : groqModel);
-};
-const providerLabels = { gemini: 'Gemini', groq: 'Groq' };
 const missingKey = { gemini: 'Gemini key missing', groq: 'Groq key missing' };
 export const noProviderKeysReason = `${missingKey.gemini} · ${missingKey.groq}`;
 
-export type Routed<T> = ({ provider: HostedProvider; output: T } | { provider: 'fallback' }) & { fallbackReason?: string };
+function normalizedError(error: unknown): number | 'TIMEOUT' | null {
+  for (let depth = 0; depth < 4 && error != null; depth++) {
+    const value = typeof error === 'object'
+      ? error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown; name?: unknown; cause?: unknown }
+      : { message: error };
+    for (const candidate of [value.status, value.statusCode, value.code]) {
+      if ((typeof candidate === 'number' || typeof candidate === 'string') && /^[45]\d{2}$/.test(String(candidate))) {
+        return Number(candidate);
+      }
+    }
+    const hint = [value.status, value.code, value.name, value.message]
+      .filter((entry): entry is string => typeof entry === 'string').join(' ');
+    if (/\b(?:503|unavailable|overloaded)\b/i.test(hint)) return 503;
+    if (/\b(?:429|resource[_ ]exhausted)\b/i.test(hint)) return 429;
+    if (/\b504\b/i.test(hint)) return 504;
+    if (/aborterror|timeout|timed?[-_ ]out|etimedout|deadline[_ ]exceeded/i.test(hint)) return 'TIMEOUT';
+    error = value.cause;
+  }
+  return null;
+}
+
+export function isRetryableOrFailoverError(error: unknown): boolean {
+  const status = normalizedError(error);
+  return status === 429 || status === 503 || status === 504 || status === 'TIMEOUT';
+}
+
+export type Routed<T> = (
+  { provider: HostedProvider; stage: ProviderStage; model: string; output: T } |
+  { provider: 'fallback'; model: 'offline' }
+) & { fallbackReason?: string };
 
 export async function routeLlm<T>(
-  attempt: (provider: HostedProvider, apiKey: string) => Promise<T>,
-  keys: ProviderKeys = {
-    GEMINI_API_KEY: process.env.GEMINI_API_KEY, GROQ_API_KEY: process.env.GROQ_API_KEY,
-  },
-  startAt: HostedProvider = 'gemini',
+  attempt: (provider: HostedProvider, apiKey: string, model: string) => Promise<T>,
+  keys: ProviderKeys = { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GROQ_API_KEY: process.env.GROQ_API_KEY },
+  startAt: ProviderStage = 'primary',
   phase: 'initial' | 'tool_followup' = 'initial',
 ): Promise<Routed<T>> {
-  const candidates = [
-    ['gemini', keys.GEMINI_API_KEY],
-    ['groq', keys.GROQ_API_KEY],
+  const primary = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const secondary = process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-3.8-flash';
+  const groq = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b';
+  const stages = [
+    { stage: 'primary', provider: 'gemini', model: primary, key: keys.GEMINI_API_KEY },
+    { stage: 'secondary', provider: 'gemini', model: secondary, key: keys.GEMINI_API_KEY },
+    { stage: 'groq', provider: 'groq', model: groq, key: keys.GROQ_API_KEY },
   ] as const;
-  const reasons: string[] = [];
-  for (const [provider, credential] of candidates) {
-    if (provider === 'gemini' && startAt === 'groq') continue;
+  const reasons = new Set<string>();
+  for (const { stage, provider, model, key: credential } of stages.slice(stages.findIndex(({ stage }) => stage === startAt))) {
+    if (stage === 'secondary' && secondary === primary) continue;
     const key = credential?.trim();
     if (!key) {
-      reasons.push(missingKey[provider]);
+      reasons.add(missingKey[provider]);
       continue;
     }
+    const safeModel = /^[a-z0-9][a-z0-9._/-]{0,95}$/i.test(model) &&
+      ![keys.GEMINI_API_KEY, keys.GROQ_API_KEY].some((secret) => secret?.trim() && model.includes(secret.trim()))
+      ? model : 'custom';
+    const label = stage === 'primary' ? 'Gemini' : stage === 'secondary' ? 'Secondary Gemini' : 'Groq';
     for (let retry = 0; retry <= 1; retry++) {
       const started = Date.now();
       try {
-        const output = await attempt(provider, key);
-        return { provider, output, ...(reasons.length ? { fallbackReason: reasons.join(' · ') } : {}) };
+        const output = await attempt(provider, key, model);
+        return { provider, stage, model: safeModel, output, ...(reasons.size ? { fallbackReason: [...reasons].join(' · ') } : {}) };
       } catch (error) {
-        // Provider errors can contain request data. Only surface a label and a validated HTTP status.
-        const rawStatus = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
-        const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599
-          ? rawStatus : undefined;
-        const label = providerLabels[provider];
-        const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-        const message = status === 429 ? `${label} rate-limited (429)` : status ? `${label} error (${status})`
-          : timedOut ? `${label} request timed out` : `${label} unavailable`;
-        const model = modelName(provider);
-        console.warn('genie.provider_failure', {
-          provider, model: /^[a-z0-9][a-z0-9._/-]{0,95}$/i.test(model) && !model.includes(key) ? model : 'custom',
-          phase, httpStatus: status, errorCode: timedOut ? 'TIMEOUT' : status ? 'HTTP_ERROR' : 'PROVIDER_ERROR',
-          message, elapsedMs: Date.now() - started,
-        });
-        if (provider === 'gemini' && retry === 0 && (status === 429 || status === 503)) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
+        const status = normalizedError(error);
+        // SDK errors may contain credentials, tool results or request contents. Log only fixed labels and normalized statuses.
+        const message = status === 429 ? `${label} rate-limited (429)` : status === 'TIMEOUT'
+          ? `${label} request timed out` : status ? `${label} error (${status})` : `${label} unavailable`;
+        console.warn('genie.provider_failure', { provider, model: safeModel, phase, status, message, elapsedMs: Date.now() - started });
+        if (stage === 'primary' && retry === 0 && isRetryableOrFailoverError(error) && (status === 429 || status === 503)) {
+          await delay(400 + Math.floor(Math.random() * 401));
           continue;
         }
-        reasons.push(message);
+        reasons.add(message);
         break;
       }
     }
   }
-  return { provider: 'fallback', fallbackReason: reasons.join(' · ') };
+  return { provider: 'fallback', model: 'offline', fallbackReason: [...reasons].join(' · ') };
 }
 
 export function generateGenieStep(
-  provider: HostedProvider, apiKey: string, system: string, messages: ModelMessage[], tools: ToolSet, signal: AbortSignal,
+  provider: HostedProvider, apiKey: string, modelId: string, system: string, messages: ModelMessage[], tools: ToolSet, signal: AbortSignal,
   respondOnly = false,
 ) {
   const model = provider === 'gemini'
-    ? createGoogleGenerativeAI({ apiKey })(modelName(provider))
-    : createGroq({ apiKey })(modelName(provider));
+    ? createGoogleGenerativeAI({ apiKey })(modelId)
+    : createGroq({ apiKey })(modelId);
   // Tools here have schemas only. The caller executes proposals after the provider has settled.
   return generateText({
     model, system, messages, tools, maxRetries: 0, maxOutputTokens: 1024,
     ...(respondOnly ? { toolChoice: 'none' as const } : {}),
-    abortSignal: AbortSignal.any([signal, AbortSignal.timeout(18000)]),
+    abortSignal: signal,
   });
 }

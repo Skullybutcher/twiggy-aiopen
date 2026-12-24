@@ -1,26 +1,66 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractGenieConstraints, parseFallbackIntent, runGenieTurn, unverifiedOrderReply } from '@/agent/genie';
-import { generateGenieStep, routeLlm } from '@/agent/llm-router';
+import { generateGenieStep, isRetryableOrFailoverError, routeLlm } from '@/agent/llm-router';
 import { genieToolNames, getGenieLlmTools, injectConstraints } from '@/agent/mcp-bridge';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('free provider routing', () => {
   it('tries Gemini, then Groq after a rate limit', async () => {
     const attempt = vi.fn().mockRejectedValueOnce({ statusCode: 429 })
-      .mockRejectedValueOnce({ statusCode: 429 }).mockResolvedValueOnce('Groq response');
+      .mockRejectedValueOnce({ statusCode: 429 }).mockRejectedValueOnce({ status: 'UNAVAILABLE' })
+      .mockResolvedValueOnce('Groq response');
     expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-key-a', GROQ_API_KEY: 'fake-key-b' }))
-      .toEqual({ provider: 'groq', output: 'Groq response', fallbackReason: 'Gemini rate-limited (429)' });
+      .toMatchObject({ provider: 'groq', output: 'Groq response', fallbackReason: 'Gemini rate-limited (429) · Secondary Gemini error (503)' });
+    expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'gemini', 'gemini', 'groq']);
+  });
+
+  it('uses the secondary Gemini model when the primary returns 503 twice', async () => {
+    vi.stubEnv('GEMINI_MODEL', 'primary-test');
+    vi.stubEnv('GEMINI_FALLBACK_MODEL', 'secondary-test');
+    const attempt = vi.fn().mockRejectedValueOnce({ cause: { status: '503' } })
+      .mockRejectedValueOnce(new Error('UNAVAILABLE')).mockResolvedValueOnce('Secondary response');
+
+    expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-a', GROQ_API_KEY: 'fake-b' }))
+      .toMatchObject({ provider: 'gemini', model: 'secondary-test', stage: 'secondary', output: 'Secondary response' });
+    expect(attempt.mock.calls.map(([, , model]) => model)).toEqual(['primary-test', 'primary-test', 'secondary-test']);
+  });
+
+  it.each([{ status: 503 }, { statusCode: '504' }, { code: 'RESOURCE_EXHAUSTED' },
+    { cause: { status: 429 } }, new Error('service overloaded'), new DOMException('', 'AbortError'),
+    { code: 'ETIMEDOUT' }])('normalizes retryable provider errors (%j)', (error) => {
+    expect(isRetryableOrFailoverError(error)).toBe(true);
+    expect(isRetryableOrFailoverError({ status: 401 })).toBe(false);
+  });
+
+  it('gives secondary Gemini and Groq a chance after primary and secondary timeouts', async () => {
+    const attempt = vi.fn().mockRejectedValueOnce(new DOMException('', 'TimeoutError'))
+      .mockRejectedValueOnce({ cause: { status: 504 } }).mockResolvedValueOnce('Groq response');
+    expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-key-a', GROQ_API_KEY: 'fake-key-b' }))
+      .toMatchObject({ provider: 'groq', output: 'Groq response' });
     expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'gemini', 'groq']);
+  });
+
+  it('logs each Gemini and Groq failure before falling back without leaking credentials', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const attempt = vi.fn().mockRejectedValue(new Error('503 request contained private-groq-key'));
+    expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-a', GROQ_API_KEY: 'private-groq-key' }, 'primary', 'tool_followup'))
+      .toMatchObject({ provider: 'fallback', model: 'offline', fallbackReason: expect.stringContaining('Groq error (503)') });
+    expect(log.mock.calls.map(([, entry]) => entry.provider)).toEqual(['gemini', 'gemini', 'gemini', 'groq']);
+    expect(log).toHaveBeenLastCalledWith('genie.provider_failure', expect.objectContaining({
+      provider: 'groq', phase: 'tool_followup', status: 503, message: 'Groq error (503)', elapsedMs: expect.any(Number),
+    }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private-groq-key');
   });
 
   it('stays on Gemini when its bounded retry recovers', async () => {
     const attempt = vi.fn().mockRejectedValueOnce({ statusCode: 503 }).mockResolvedValueOnce('Gemini response');
     expect(await routeLlm(attempt, { GEMINI_API_KEY: 'fake-key-a', GROQ_API_KEY: 'fake-key-b' }))
-      .toEqual({ provider: 'gemini', output: 'Gemini response' });
+      .toMatchObject({ provider: 'gemini', stage: 'primary', output: 'Gemini response' });
     expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['gemini', 'gemini']);
   });
 
@@ -29,12 +69,12 @@ describe('free provider routing', () => {
       statusCode: 400, responseBody: 'fake-key',
     }));
     const routed = await routeLlm(attempt, { GROQ_API_KEY: 'fake-key' });
-    expect(routed).toEqual({ provider: 'fallback', fallbackReason: 'Gemini key missing · Groq error (400)' });
+    expect(routed).toEqual({ provider: 'fallback', model: 'offline', fallbackReason: 'Gemini key missing · Groq error (400)' });
     expect(JSON.stringify(routed)).not.toContain('fake-key');
     expect(attempt.mock.calls.map(([provider]) => provider)).toEqual(['groq']);
     attempt.mockClear();
     expect(await routeLlm(attempt, {})).toEqual({
-      provider: 'fallback', fallbackReason: 'Gemini key missing · Groq key missing',
+      provider: 'fallback', model: 'offline', fallbackReason: 'Gemini key missing · Groq key missing',
     });
     expect(attempt).not.toHaveBeenCalled();
   });
@@ -47,18 +87,20 @@ describe('free provider routing', () => {
       return Response.json({ error: { code: 400, message: 'mocked failure' } }, { status: 400 });
     }));
     const tryModels = () => routeLlm(
-      (provider, key) => generateGenieStep(provider, key, 'Mocked system', [{ role: 'user', content: 'Hello' }], {}, AbortSignal.timeout(5000)),
+      (provider, key, model) => generateGenieStep(provider, key, model, 'Mocked system', [{ role: 'user', content: 'Hello' }], {}, AbortSignal.timeout(5000)),
       { GEMINI_API_KEY: 'fake-gemini-key', GROQ_API_KEY: 'fake-groq-key' },
     );
     vi.stubEnv('GEMINI_MODEL', undefined);
+    vi.stubEnv('GEMINI_FALLBACK_MODEL', undefined);
     vi.stubEnv('GROQ_MODEL', undefined);
     await tryModels();
     vi.stubEnv('GEMINI_MODEL', ' custom-gemini-model ');
+    vi.stubEnv('GEMINI_FALLBACK_MODEL', ' custom-secondary-model ');
     vi.stubEnv('GROQ_MODEL', 'custom-groq-model');
     await tryModels();
     expect(requests).toEqual([
-      expect.stringContaining('/models/gemini-3.5-flash-lite:'), 'openai/gpt-oss-20b',
-      expect.stringContaining('/models/custom-gemini-model:'), 'custom-groq-model',
+      expect.stringContaining('/models/gemini-3.5-flash-lite:'), expect.stringContaining('/models/gemini-3.8-flash:'), 'openai/gpt-oss-120b',
+      expect.stringContaining('/models/custom-gemini-model:'), expect.stringContaining('/models/custom-secondary-model:'), 'custom-groq-model',
     ]);
   });
 
@@ -102,16 +144,73 @@ describe('free provider routing', () => {
         emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
       });
       expect(result).toMatchObject({
-        provider: 'groq', text: expect.stringContaining('₹343'),
-        fallbackReason: 'Gemini rate-limited (429) · Groq error (503)',
+        provider: 'fallback', model: 'offline', text: expect.stringContaining('₹343'),
+        fallbackReason: 'Gemini rate-limited (429) · Secondary Gemini rate-limited (429) · Groq error (503)',
       });
       expect(groqRequests).toHaveLength(2);
       expect(groqRequests[1]).toContain('tool-call-1');
+      const firstRequest = JSON.parse(groqRequests[0]);
+      expect(firstRequest.tools.map(({ function: tool }: { function: { name: string } }) => tool.name)).toEqual(genieToolNames);
+      expect(JSON.parse(groqRequests[1]).messages).toContainEqual(expect.objectContaining({
+        role: 'tool', tool_call_id: 'tool-call-1', content: expect.stringContaining('343'),
+      }));
       expect(call.mock.calls.map(([name]) => name)).toEqual(['view_cart', 'add_to_cart']);
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
+  });
+
+  it('sends Gemini tool calls and results to Groq when all Gemini follow-up attempts return 503', async () => {
+    vi.stubEnv('GEMINI_API_KEY', 'fake-gemini-key');
+    vi.stubEnv('GROQ_API_KEY', 'fake-groq-key');
+    vi.stubEnv('GEMINI_MODEL', 'test-primary');
+    vi.stubEnv('GEMINI_FALLBACK_MODEL', 'test-secondary');
+    const geminiModels: string[] = [];
+    const groqRequests: Array<{ messages: Array<{ role: string; tool_call_id?: string; content?: string; tool_calls?: Array<{ id: string }> }> }> = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, options?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const body = JSON.parse(String(options?.body));
+      if (url.hostname === 'generativelanguage.googleapis.com') {
+        geminiModels.push(url.pathname);
+        if (geminiModels.length > 1) return Response.json({ error: { message: 'UNAVAILABLE' } }, { status: 503 });
+        expect(body.tools[0].functionDeclarations.map(({ name }: { name: string }) => name)).toEqual(genieToolNames);
+        return Response.json({ candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [
+          { functionCall: { name: 'add_to_cart', args: { dish_id: 'D0003', quantity: 1 } } },
+        ] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 } });
+      }
+      expect(url.hostname).toBe('api.groq.com');
+      groqRequests.push(body);
+      return Response.json({
+        id: 'groq-turn', model: body.model, created: 1, object: 'chat.completion',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'I added one dish to your cart.' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+      });
+    });
+    const call = vi.fn().mockResolvedValue({ ok: true, output: {
+      items: [{ dishId: 'D0003', name: 'Seeded dish', quantity: 1, subtotal: 343, unitPrice: 343, prepMinutes: 10 }],
+      total: 343, etaMinutes: 10, warnings: [],
+    } });
+    const result = await runGenieTurn({
+      message: 'add D0003', history: [], allowHosted: true,
+      bridge: {
+        listTools: async () => genieToolNames.map((name) => ({ name, description: name, inputSchema: { type: 'object' } })),
+        call, close: async () => {},
+      },
+      constraints: { excludedAllergens: [], maxEtaMinutes: null },
+      emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
+    });
+    expect(result).toMatchObject({ provider: 'groq', text: 'I added one dish to your cart.' });
+    expect(geminiModels).toEqual([
+      expect.stringContaining('/models/test-primary:'), expect.stringContaining('/models/test-primary:'),
+      expect.stringContaining('/models/test-primary:'), expect.stringContaining('/models/test-secondary:'),
+    ]);
+    expect(groqRequests).toHaveLength(1);
+    const messages = groqRequests[0].messages;
+    const toolCallId = messages.find(({ role }) => role === 'assistant')?.tool_calls?.[0].id;
+    expect(toolCallId).toBeTruthy();
+    expect(messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: toolCallId, content: expect.stringContaining('343') }));
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['view_cart', 'add_to_cart']);
   });
 });
 

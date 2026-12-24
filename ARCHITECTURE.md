@@ -49,7 +49,7 @@ The model sees seven tools. The server keeps `place_order` outside that set and 
 
 An order above ₹2,000 requires a distinct second confirmation. The first acknowledgement sets the prompt flag through a compare-and-set update. Durable `requestId` deduplication replays a completed response and prevents a retry of the first acknowledgement from becoming the second. External MCP callers use the separate tool contract with a valid confirmation ID and, above ₹2,000, `high_value_ack: true`. [Approval rules](src/domain/approval.ts) · [Chat session service](src/services/chat-session.ts) · [Chat route](src/app/api/chat/route.ts)
 
-The router targets zero-cost operation. It tries the configured Gemini model, default `gemini-3.5-flash-lite`, then Groq, default `openai/gpt-oss-20b`, then a deterministic offline parser. Missing credentials and provider failures can trigger fallback. The UI receives provider labels and bounded fallback reasons without raw provider errors. The offline evaluation clears both provider keys. [Model router](src/agent/llm-router.ts) · [Evaluation runner](scripts/eval.ts)
+The router targets zero-cost operation. The default chain is `gemini-3.5-flash-lite`, `gemini-3.8-flash`, Groq `openai/gpt-oss-120b`, then the deterministic offline parser. The primary model retries once on rate limits or temporary unavailability. Failover preserves completed tool results, and subsequent steps resume from the last successful provider and model. Chat metadata includes the selected model and sanitized fallback reasons. The offline evaluation clears both provider keys. [Model router](src/agent/llm-router.ts) · [Evaluation runner](scripts/eval.ts)
 
 ## Trade-offs and production next steps
 

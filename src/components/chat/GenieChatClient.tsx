@@ -30,6 +30,7 @@ interface Message {
   content: string;
   trace: ChatTrace[];
   provider?: Provider;
+  model?: string;
   fallbackReason?: string;
   preview?: PreviewPayload;
   placedOrderId?: string;
@@ -51,7 +52,7 @@ type EventPayloads = {
   preview: PreviewPayload;
   cart: CartSnapshot;
   delta: { text: string };
-  done: { provider: Provider; messageId: string; fallbackReason?: string; placedOrderId?: string };
+  done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -258,7 +259,7 @@ export default function GenieChatClient() {
           case 'preview': updateAssistant((entry) => ({ ...entry, preview: event.data })); break;
           case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
           case 'done': updateAssistant((entry) => ({
-            ...entry, provider: event.data.provider, fallbackReason: event.data.fallbackReason,
+            ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
             placedOrderId: event.data.placedOrderId,
           })); break;
           case 'error': streamError = event.data.message; setError(streamError); break;
@@ -352,7 +353,7 @@ export default function GenieChatClient() {
         <section className={styles.conversation} aria-label="Conversation">
           <header className={styles.chatHeader}>
             <span className={styles.connection} data-provider={latestProvider?.provider}
-              role="status" title={latestProvider?.fallbackReason}>
+              role="status" title={[latestProvider?.model, latestProvider?.fallbackReason].filter(Boolean).join(' · ') || undefined}>
               {latestProvider?.provider ? providers[latestProvider.provider] : busy === 'starting' ? 'Connecting…' : 'Genie'}
             </span>
             <div className={styles.chatActions}>
@@ -384,7 +385,7 @@ export default function GenieChatClient() {
                 <article key={message.key} className={styles.message} data-role={message.role}>
                   <header className={styles.messageHeader}>
                     <strong>{message.role === 'user' ? 'You' : 'Genie'}</strong>
-                    {message.provider && <span className={styles.provider} title={message.fallbackReason}>
+                    {message.provider && <span className={styles.provider} title={[message.model, message.fallbackReason].filter(Boolean).join(' · ') || undefined}>
                       {providers[message.provider]}
                     </span>}
                   </header>
