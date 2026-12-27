@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import styles from './chat.module.css';
 
 export interface ChatTrace {
@@ -13,12 +12,19 @@ export interface ChatTrace {
 }
 
 export default function ToolTraceList({ trace, live = false }: { trace: ChatTrace[]; live?: boolean }) {
-  const [open, setOpen] = useState(live);
   if (!trace.length) return null;
+  const running = trace.filter((entry) => entry.status === 'running');
+  const elapsed = trace.reduce((total, entry) => total + (entry.durationMs ?? 0), 0);
 
   return (
-    <details className={styles.trace} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>MCP tool trace <span className="tabular-nums">{trace.length}</span></summary>
+    <>
+      {live && running.length > 0 && <ul className={styles.traceList} aria-label="Tool progress" role="status">
+        {running.map((entry) => <li key={entry.id} className={styles.tracePill}>
+          <span className={styles.traceStatus} data-status="running" />{entry.summary ?? entry.tool}
+        </li>)}
+      </ul>}
+      <details className={styles.trace}>
+      <summary>Tool trace <span className="tabular-nums">{trace.length} {trace.length === 1 ? 'tool' : 'tools'} · {elapsed} ms</span></summary>
       <ul className={`${styles.traceList} tabular-nums`} aria-label="Tool calls">
         {trace.map((entry) => (
           <li key={entry.id} className={styles.tracePill}>
@@ -32,6 +38,7 @@ export default function ToolTraceList({ trace, live = false }: { trace: ChatTrac
           </li>
         ))}
       </ul>
-    </details>
+      </details>
+    </>
   );
 }

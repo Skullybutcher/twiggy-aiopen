@@ -8,7 +8,7 @@ import { dishCard } from '@/lib/dish-card';
 import type { DishCandidate } from '@/lib/dish-card';
 import type { getSuggestions } from '@/services/suggestions';
 import type { resolveNamedOrder } from '@/services/named-order';
-import { generateGenieStep, noProviderKeysReason, routeLlm } from './llm-router';
+import { generateGenieStep, noProviderKeysReason, routeLlm, streamGenieStep } from './llm-router';
 import type { GenieProvider, ProviderStage, Routed } from './llm-router';
 import { genieToolNames, getGenieLlmTools } from './mcp-bridge';
 import type { GenieMcpBridge, GenieTool, McpResult, McpTool, ToolArgs } from './mcp-bridge';
@@ -306,6 +306,8 @@ function modelResult(name: GenieTool, result: McpResult): string {
 }
 
 interface TurnOptions {
+  signal?: AbortSignal;
+  streamText?: { delta: (text: string) => void; reset: () => void };
   resolveNamedOrder?: (restaurantQuery: string, dishQuery: string) => ReturnType<typeof resolveNamedOrder>;
   message: string;
   history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
@@ -332,6 +334,8 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   provider: GenieProvider; text: string; model?: string; fallbackReason?: string; usage?: HostedUsage[];
 }> {
   const { bridge, message } = options;
+  const signal = options.signal;
+  signal?.throwIfAborted();
   const usage: HostedUsage[] = [];
   // Callers can supply a full chat session. Only these two fields belong in the model context.
   const { excludedAllergens, maxEtaMinutes } = options.constraints;
@@ -341,6 +345,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   let relaxationUsed = false;
   const requestedBudget = explicitBudget(message);
   const run = async (name: GenieTool, args?: ToolArgs): Promise<McpResult> => {
+    signal?.throwIfAborted();
     if (calls >= maxCalls) return Promise.resolve({
       ok: false, status: 'error', reasonCode: 'STEP_LIMIT', message: 'I reached the tool limit for this turn.',
     });
@@ -352,6 +357,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
       }
     }
     const result = await traceTool(name, () => bridge.call(name, args), options.emitTrace);
+    signal?.throwIfAborted();
     if (result.ok && options.onDishCandidates) {
       const candidates = dishCandidates(name, result.output);
       if (candidates.length) options.onDishCandidates(candidates, args);
@@ -568,20 +574,43 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   let stage: ProviderStage = 'primary';
   let model = '';
   let fallbackReason: string | undefined;
-  let respondOnly = false;
+  let respondOnly = Boolean(options.streamText && (
+    /^(?:hi|hey|hello|thanks)[\s!.?]*$/i.test(message) ||
+    /^(?:(?:hi|hey|hello)[,!.\s]+)?(?:what (?:are|is) my (?:active |default )?(?:diet|allergen|budget|rules)|why (?:was|is) .+blocked)/i.test(message)
+  ));
   let providerTimeLeft = 36000;
   let observedCart = initialCart;
   const reply = (text: string) => ({ provider, model, text, usage, ...(fallbackReason ? { fallbackReason } : {}) });
 
   while ((respondOnly || calls < maxCalls) && providerTimeLeft > 0) {
-    const routed: Routed<Awaited<ReturnType<typeof generateGenieStep>>> = await routeLlm(
+    const routed: Routed<Awaited<ReturnType<typeof streamGenieStep>>> = await routeLlm(
       async (candidate, key, modelId) => {
         const started = Date.now();
+        let sentText = false;
+        let buffered = '';
+        const emitCheckedSentences = (delta: string) => {
+          // A tool-capable step can still propose an action after emitting prose.
+          // Only stream checked prose from a response-only step.
+          if (!respondOnly || !options.streamText) return;
+          buffered += delta;
+          if (!sentText) buffered = buffered.trimStart();
+          const boundary = [...buffered.matchAll(/(?:[.!?](?=\s)|\n)/g)].at(-1);
+          if (!boundary) return;
+          const end = boundary.index + boundary[0].length;
+          const complete = buffered.slice(0, end);
+          if (guardOrderClaim(complete) !== complete) return;
+          options.streamText.delta(complete);
+          sentText = true;
+          buffered = buffered.slice(end);
+        };
         try {
           // Give every candidate a real attempt even when an earlier provider exhausted the soft budget.
           const timeoutMs = Math.max(4000, Math.min(providerTimeLeft, candidate === 'gemini' ? 8000 : 12000));
-          const step = await generateGenieStep(candidate, key, modelId, system, messages, tools,
-            AbortSignal.timeout(timeoutMs), respondOnly);
+          const timeout = AbortSignal.timeout(timeoutMs);
+          const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+          const step = options.streamText
+            ? await streamGenieStep(candidate, key, modelId, system, messages, tools, attemptSignal, respondOnly, emitCheckedSentences)
+            : await generateGenieStep(candidate, key, modelId, system, messages, tools, attemptSignal, respondOnly);
           if (!step.text.trim() && !step.toolCalls.length) throw new Error('Empty provider reply');
           usage.push({
             provider: candidate, model: step.response.modelId,
@@ -589,13 +618,14 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
           });
           return step;
         } catch (error) {
+          if (sentText) options.streamText?.reset();
           usage.push({ provider: candidate, inputTokens: null, outputTokens: null });
           throw error;
         } finally {
           providerTimeLeft -= Date.now() - started;
         }
       },
-      keys, stage, last ? 'tool_followup' : 'initial',
+      keys, stage, last ? 'tool_followup' : 'initial', signal,
     );
     if (routed.fallbackReason) {
       fallbackReason = [...new Set([fallbackReason, routed.fallbackReason].flatMap((reason) => reason?.split(' · ') ?? []))]

@@ -1,6 +1,6 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createGroq } from '@ai-sdk/groq';
-import { generateText } from 'ai';
+import { generateText, streamText } from 'ai';
 import type { ModelMessage, ToolSet } from 'ai';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -51,6 +51,7 @@ export async function routeLlm<T>(
   keys: ProviderKeys = { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GROQ_API_KEY: process.env.GROQ_API_KEY },
   startAt: ProviderStage = 'primary',
   phase: 'initial' | 'tool_followup' = 'initial',
+  signal?: AbortSignal,
 ): Promise<Routed<T>> {
   const primary = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   const secondary = process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-3.8-flash';
@@ -75,16 +76,18 @@ export async function routeLlm<T>(
     for (let retry = 0; retry <= 1; retry++) {
       const started = Date.now();
       try {
+        signal?.throwIfAborted();
         const output = await attempt(provider, key, model);
         return { provider, stage, model: safeModel, output, ...(reasons.size ? { fallbackReason: [...reasons].join(' · ') } : {}) };
       } catch (error) {
+        signal?.throwIfAborted();
         const status = normalizedError(error);
         // SDK errors may contain credentials, tool results or request contents. Log only fixed labels and normalized statuses.
         const message = status === 429 ? `${label} rate-limited (429)` : status === 'TIMEOUT'
           ? `${label} request timed out` : status ? `${label} error (${status})` : `${label} unavailable`;
         console.warn('genie.provider_failure', { provider, model: safeModel, phase, status, message, elapsedMs: Date.now() - started });
         if (stage === 'primary' && retry === 0 && isRetryableOrFailoverError(error) && (status === 429 || status === 503)) {
-          await delay(400 + Math.floor(Math.random() * 401));
+          await delay(400 + Math.floor(Math.random() * 401), undefined, { signal });
           continue;
         }
         reasons.add(message);
@@ -99,13 +102,39 @@ export function generateGenieStep(
   provider: HostedProvider, apiKey: string, modelId: string, system: string, messages: ModelMessage[], tools: ToolSet, signal: AbortSignal,
   respondOnly = false,
 ) {
-  const model = provider === 'gemini'
-    ? createGoogleGenerativeAI({ apiKey })(modelId)
-    : createGroq({ apiKey })(modelId);
+  return generateText(stepOptions(provider, apiKey, modelId, system, messages, tools, signal, respondOnly));
+}
+
+function stepOptions(
+  provider: HostedProvider, apiKey: string, modelId: string, system: string, messages: ModelMessage[], tools: ToolSet,
+  signal: AbortSignal, respondOnly: boolean,
+) {
   // Tools here have schemas only. The caller executes proposals after the provider has settled.
-  return generateText({
-    model, system, messages, tools, maxRetries: 0, maxOutputTokens: 1024,
+  return {
+    model: provider === 'gemini' ? createGoogleGenerativeAI({ apiKey })(modelId) : createGroq({ apiKey })(modelId),
+    system, messages, tools, maxRetries: 0, maxOutputTokens: 1024,
     ...(respondOnly ? { toolChoice: 'none' as const } : {}),
     abortSignal: signal,
+  };
+}
+
+export async function streamGenieStep(
+  provider: HostedProvider, apiKey: string, modelId: string, system: string, messages: ModelMessage[], tools: ToolSet,
+  signal: AbortSignal, respondOnly: boolean, onText: (text: string) => void,
+) {
+  const step = streamText({
+    ...stepOptions(provider, apiKey, modelId, system, messages, tools, signal, respondOnly),
+    onError: () => {}, // routeLlm logs normalized diagnostics once per failure.
   });
+  for await (const part of step.fullStream) {
+    if (part.type === 'error') throw part.error;
+    if (part.type === 'abort') throw signal.reason ?? new DOMException('Provider aborted', 'AbortError');
+    if (part.type === 'text-delta') onText(part.text);
+  }
+  signal.throwIfAborted();
+  const [text, toolCalls, response, totalUsage, finishReason] = await Promise.all([
+    step.text, step.toolCalls, step.response, step.totalUsage, step.finishReason,
+  ]);
+  if (finishReason === 'error') throw new Error('Provider stream ended with an error');
+  return { text, toolCalls, response, totalUsage };
 }

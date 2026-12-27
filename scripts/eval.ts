@@ -428,15 +428,19 @@ async function main() {
     // Offline mode always executes chat locally with both provider keys cleared.
     // A remote deployment cannot be forced offline through its public contract.
     const response = await request('/api/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Cookie: user.cookie },
       body: JSON.stringify({ requestId: randomUUID(), ...payload }),
     }, chatPost, mode === 'live' && Boolean(remote));
     check(response.status === 200, `Chat expected HTTP 200, received ${response.status}`);
     check(response.headers.get('content-type')?.includes('text/event-stream'), 'Chat response must use SSE');
-    const frames = (await response.text()).trim().split(/\r?\n\r?\n/).filter(Boolean).map((frame) => {
+    const frames = (await response.text()).trim().split(/\r?\n\r?\n/).filter(Boolean).flatMap((frame) => {
       const lines = frame.split(/\r?\n/);
-      return { event: lines.find((line) => line.startsWith('event: '))?.slice(7),
-        data: object(JSON.parse(lines.filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n'))) };
+      const event = lines.find((line) => line.startsWith('event: '))?.slice(7);
+      const data = object(JSON.parse(lines.filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n')));
+      if (event === 'tool_start' || event === 'tool_result') return [{ event: 'trace', data: { ...data, tool: data.name, status: data.outcome ?? 'running' } }];
+      if (event === 'text_delta') return [{ event: 'delta', data: { text: data.delta } }];
+      if (event === 'done' && data.approvalGate) return [{ event: 'preview', data: object(data.approvalGate) }, { event, data }];
+      return [{ event, data }];
     });
     for (const { event, data } of frames) {
       if (event === 'trace' && data.status !== 'running' && typeof data.id === 'string') traceIds.add(data.id);
@@ -463,7 +467,7 @@ async function main() {
       catalogueOutput(frames);
     }
     return { frames, data, sessionId: string(data('session')?.sessionId),
-      errorFrame, text: frames.filter((frame) => frame.event === 'delta').map((frame) => string(frame.data.text)).join('') };
+      errorFrame, text: frames.reduce((text, frame) => frame.event === 'text_reset' ? '' : frame.event === 'delta' ? text + string(frame.data.text) : text, '') };
   }
   async function reload(user: Account, sessionId: string) {
     const response = await request(`/api/chat?sessionId=${sessionId}`, { headers: { Cookie: user.cookie } }, chatGet, mode === 'live' && Boolean(remote));

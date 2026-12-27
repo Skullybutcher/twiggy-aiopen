@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { and, desc, eq, gte, count, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { extractGenieConstraints, previewPayload, runGenieTurn, traceTool, wantsLatestOrder, wantsSuggestions } from '@/agent/genie';
@@ -23,6 +24,7 @@ import { getSuggestions } from '@/services/suggestions';
 import { verifyDishCards } from '@/services/search';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -31,6 +33,7 @@ const turnInput = z.strictObject({
   requestId: z.string().trim().min(1).max(120).optional(),
   message: z.string().trim().min(1).max(2000).optional(),
   action: z.enum(['confirm', 'confirm_high_value', 'reject']).optional(),
+  stream: z.boolean().optional(),
 }).refine(({ message, action }) => Boolean(message || action));
 type TurnInput = z.infer<typeof turnInput>;
 
@@ -56,9 +59,15 @@ const storedTurn = z.object({
   error: z.string().optional(),
 });
 type StoredTurn = z.infer<typeof storedTurn>;
-type EventName = 'session' | 'trace' | 'preview' | 'cart' | 'delta' | 'done' | 'error';
+type EventName = 'status' | 'session' | 'tool_start' | 'tool_result' | 'ui_cards' | 'cart' | 'text_delta' | 'text_reset' | 'done' | 'error';
 type Emit = (event: EventName, body: unknown) => void;
 const knownTools = new Set<string>([...genieToolNames, 'place_order']);
+const toolProgress: Record<TraceEvent['tool'], string> = {
+  search_restaurants: 'Searching restaurants', get_menu: 'Checking the menu',
+  get_personalized_recommendations: 'Checking personalized picks', add_to_cart: 'Updating the cart',
+  view_cart: 'Checking the cart', preview_order: 'Checking the order preview',
+  place_order: 'Placing the approved order', track_order: 'Checking the order status', cancel_order: 'Cancelling the order',
+};
 
 function modelHistory(messages: Awaited<ReturnType<typeof getOrCreateChatSession>>['messages']) {
   return messages.slice(-8).map(({ role, content, traceJson }) => {
@@ -94,21 +103,37 @@ function sessionPayload(session: ChatSession) {
   };
 }
 
-function stream(run: (emit: Emit) => Promise<void>) {
+function stream(requestSignal: AbortSignal, run: (emit: Emit, signal: AbortSignal) => Promise<void>) {
   const encoder = new TextEncoder();
-  let disconnected = false;
+  const client = new AbortController();
+  const signal = AbortSignal.any([requestSignal, client.signal]);
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      const emit: Emit = (event, data) => {
-        if (!disconnected) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      if (signal.aborted) {
+        controller.close();
+        void run(() => {}, signal).catch(() => {});
+        return;
+      }
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        signal.removeEventListener('abort', close);
+        if (!client.signal.aborted) controller.close();
       };
-      void run(emit).catch(() => emit('error', { message: 'Chat could not finish this turn.' })).finally(() => {
-        if (!disconnected) controller.close();
-      });
+      signal.addEventListener('abort', close, { once: true });
+      const emit: Emit = (event, data) => {
+        if (!closed && !signal.aborted) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      emit('status', { phase: 'thinking' });
+      void run(emit, signal).catch(() => emit('error', { message: 'Chat could not finish this turn.' })).finally(close);
     },
-    cancel() { disconnected = true; },
+    cancel() { client.abort(); },
   });
-  return new Response(body, { headers: { ...noStore, 'Content-Type': 'text/event-stream; charset=utf-8' } });
+  return new Response(body, { headers: {
+    'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform',
+    'X-Accel-Buffering': 'no', Connection: 'keep-alive', Vary: 'Accept',
+  } });
 }
 
 // These IDs address durable user claims and assistant replies without an extra schema column.
@@ -174,12 +199,34 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function emitReply(emit: Emit, text: string, messageId: string, { provider, model, fallbackReason, placedOrderId, usage, uiCards }: StoredTurn) {
-  for (const line of text.split(/(?<=\n)/)) if (line) emit('delta', { text: line });
-  emit('done', { provider, model, messageId, fallbackReason, placedOrderId, usage, uiCards });
+function replyPayload(messageId: string, { provider, model, fallbackReason, placedOrderId, usage, uiCards, preview, cart, trace }: StoredTurn) {
+  return { provider, model, messageId, fallbackReason, placedOrderId, usage, uiCards, approvalGate: preview, cartSummary: cart, toolTrace: trace };
 }
 
-async function replayTurn(session: ChatSession, replyId: string) {
+function emitTool(emit: Emit, entry: TraceEvent | StoredTurn['trace'][number]) {
+  if (!knownTools.has(entry.tool)) return;
+  const { id, tool: name, status, durationMs, reasonCode } = entry;
+  const label = toolProgress[name as TraceEvent['tool']];
+  if (status === 'running') emit('tool_start', { id, name, summary: `${label}…` });
+  else emit('tool_result', { id, name, ok: status === 'ok', outcome: status, durationMs: durationMs ?? 0, summary: label, reasonCode });
+}
+
+async function emitReply(emit: Emit, signal: AbortSignal, text: string, messageId: string, saved: StoredTurn, streamed = '') {
+  if (streamed && (!text.startsWith(streamed) || saved.uiCards?.length)) {
+    emit('text_reset', {});
+    streamed = '';
+  }
+  if (saved.uiCards?.length) emit('ui_cards', { type: 'dishes', items: saved.uiCards });
+  const chunks = text.slice(streamed.length).match(/(?:\S+\s*|\s+)/g) ?? [];
+  for (let index = 0; index < chunks.length; index += 4) {
+    signal.throwIfAborted();
+    emit('text_delta', { delta: chunks.slice(index, index + 4).join('') });
+    if (index + 4 < chunks.length) await delay(12, undefined, { signal });
+  }
+  emit('done', replyPayload(messageId, saved));
+}
+
+async function replayTurn(session: ChatSession, replyId: string, request: Request, streaming: boolean) {
   const [message] = await getDb().select().from(chatMessages)
     .where(and(eq(chatMessages.id, replyId), eq(chatMessages.sessionId, session.id), eq(chatMessages.role, 'assistant')));
   if (!message) {
@@ -192,14 +239,21 @@ async function replayTurn(session: ChatSession, replyId: string) {
   if (replay.uiCards?.length) {
     replay.uiCards = await verifyDishCards(session.userId, replay.uiCards, session).catch(() => []);
   }
-  return stream(async (emit) => {
-    emit('session', sessionPayload(session));
-    for (const trace of replay.trace) emit('trace', trace);
-    if (replay.preview && replay.preview.confirmation_id === session.pendingConfirmationId) emit('preview', replay.preview);
-    if (replay.cart && session.updatedAt <= message.createdAt) emit('cart', replay.cart);
+  if (replay.preview?.confirmation_id !== session.pendingConfirmationId) delete replay.preview;
+  if (session.updatedAt > message.createdAt) delete replay.cart;
+  const state = sessionPayload(session);
+  if (!streaming) return jsonReply(state, message.content, message.id, replay);
+  return stream(request.signal, async (emit, signal) => {
+    emit('session', state);
+    for (const trace of replay.trace) emitTool(emit, trace);
+    if (replay.cart) emit('cart', replay.cart);
     if (replay.error) emit('error', { message: replay.error });
-    emitReply(emit, message.content, message.id, replay);
+    await emitReply(emit, signal, message.content, message.id, replay);
   });
+}
+
+function jsonReply(session: ReturnType<typeof sessionPayload>, text: string, messageId: string, saved: StoredTurn) {
+  return Response.json({ session, text, ...replyPayload(messageId, saved), error: saved.error }, { headers: { ...noStore, Vary: 'Accept' } });
 }
 
 async function hostedAllowance(userId: string) {
@@ -217,20 +271,23 @@ const placedOrder = z.object({
 });
 
 async function runClaimedTurn(
-  original: Awaited<ReturnType<typeof getOrCreateChatSession>>, replyId: string, input: TurnInput, emit: Emit,
+  original: Awaited<ReturnType<typeof getOrCreateChatSession>>, replyId: string, input: TurnInput, signal: AbortSignal, emit?: Emit,
 ) {
   let session: ChatSession = original;
   const userId = session.userId;
   const message = input.message ?? '';
   const saved: StoredTurn = { provider: 'fallback', model: 'offline', trace: [] };
   let text = '';
-  const emitSession = () => emit('session', sessionPayload(session));
+  let streamed = '';
+  let state = sessionPayload(session);
+  const emitSession = () => { state = sessionPayload(session); emit?.('session', state); };
   const auditTrace = (entry: TraceEvent) => {
-    emit('trace', entry);
+    if (emit) emitTool(emit, entry);
     if (entry.status !== 'running') saved.trace.push({ ...entry, status: entry.status });
   };
 
   try {
+    signal.throwIfAborted();
     const extracted = extractGenieConstraints(message);
     if (extracted.excludedAllergens.length || extracted.maxEtaMinutes !== null) {
       session = await mergeSessionConstraints(userId, session.id, extracted);
@@ -246,6 +303,7 @@ async function runClaimedTurn(
     if (session.highValuePrompted && attemptedApproval && input.requestId === undefined) {
       text = 'Confirm again with a new request ID to approve this high-value order.';
     } else {
+      signal.throwIfAborted();
       const decision = await evaluateApprovalGate(session, approval);
       switch (decision.action) {
         case 'reject':
@@ -254,7 +312,8 @@ async function runClaimedTurn(
           text = 'I cleared the pending order preview.';
           break;
         case 'ask_high_value_confirm':
-          emit('session', sessionPayload({ ...session, highValuePrompted: true }));
+          session = { ...session, highValuePrompted: true };
+          emitSession();
           text = `This order totals ₹${decision.total}, above ₹2,000. Please confirm again to place it.`;
           break;
         case 'place_order': {
@@ -274,7 +333,7 @@ async function runClaimedTurn(
             const current = await traceTool('view_cart', () => bridge.call('view_cart'), auditTrace);
             if (current.ok) {
               saved.cart = current.output;
-              emit('cart', current.output);
+              emit?.('cart', current.output);
             }
           } finally {
             await bridge.close();
@@ -313,6 +372,11 @@ async function runClaimedTurn(
             ]);
             const turn = await runGenieTurn({
               bridge, message, constraints: session, history: modelHistory(original.messages),
+              signal,
+              streamText: emit ? {
+                delta: (delta) => { streamed += delta; emit('text_delta', { delta }); },
+                reset: () => { streamed = ''; emit('text_reset', {}); },
+              } : undefined,
               allowHosted: allowHosted && Boolean(profile),
               resolveNamedOrder: profile ? (restaurant, dish) => resolveNamedOrder(profile.city, restaurant, dish) : undefined,
               suggestions: suggestions?.suggestions, latestOrderId: recent[0]?.id,
@@ -328,13 +392,12 @@ async function runClaimedTurn(
                 maxEtaMinutes = tightenEtaLimit(maxEtaMinutes, parsed?.max_eta_minutes);
                 if (parsed?.max_price !== undefined) maxPrice = Math.min(maxPrice ?? Infinity, parsed.max_price);
               },
-              emitCart: (cart) => { saved.cart = cart; emit('cart', cart); },
+              emitCart: (cart) => { saved.cart = cart; emit?.('cart', cart); },
               onPreview: async (preview) => {
                 session = await setPendingConfirmation(userId, session.id, {
                   confirmationId: preview.confirmation_id, total: preview.total, requiresHighValueAck: preview.requires_high_value_ack,
                 });
                 saved.preview = preview;
-                emit('preview', preview);
                 emitSession();
               },
             });
@@ -362,9 +425,9 @@ async function runClaimedTurn(
       }
     }
   } catch {
-    saved.error = 'Chat could not finish this turn.';
+    saved.error = signal.aborted ? 'This chat reply was stopped.' : 'Chat could not finish this turn.';
     text = saved.error;
-    emit('error', { message: saved.error });
+    emit?.('error', { message: saved.error });
   }
 
   const db = getDb();
@@ -373,7 +436,7 @@ async function runClaimedTurn(
     db.update(chatSessions).set({ updatedAt: sql`greatest(${chatSessions.updatedAt}, now())` })
       .where(and(eq(chatSessions.id, session.id), eq(chatSessions.userId, userId))),
   ]);
-  emitReply(emit, text, replyId, saved);
+  return { state, text, saved, streamed };
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -384,10 +447,22 @@ export async function POST(request: Request): Promise<Response> {
     const limited = rateLimit('chat', user.userId);
     if (limited) return limited;
     const input = turnInput.parse(await request.json());
+    const streaming = input.stream === true || (request.headers.get('Accept') ?? '').split(',').some((entry) => {
+      const [type, ...parameters] = entry.toLowerCase().split(';').map((part) => part.trim());
+      return type === 'text/event-stream' && !parameters.some((parameter) => /^q=0(?:\.0+)?$/.test(parameter));
+    });
     const claim = await claimTurn(user.userId, input);
     if ('conflict' in claim) return jsonError('This request ID belongs to another chat session.', 409);
-    if (!claim.claimed) return await replayTurn(claim.session, claim.replyId);
-    return stream((emit) => runClaimedTurn(claim.session, claim.replyId, input, emit));
+    if (!claim.claimed) return await replayTurn(claim.session, claim.replyId, request, streaming);
+    if (!streaming) {
+      const result = await runClaimedTurn(claim.session, claim.replyId, input, request.signal);
+      return jsonReply(result.state, result.text, claim.replyId, result.saved);
+    }
+    // A claim is durable. Finish recording it even if the reader disconnects during the turn.
+    return stream(request.signal, async (emit, signal) => {
+      const result = await runClaimedTurn(claim.session, claim.replyId, input, signal, emit);
+      await emitReply(emit, signal, result.text, claim.replyId, result.saved, result.streamed);
+    });
   } catch (error) {
     return failure(error);
   }

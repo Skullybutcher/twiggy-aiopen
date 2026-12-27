@@ -50,12 +50,16 @@ interface ChatHydration {
 type Turn = { sessionId: string; requestId: string; message: string } |
   { sessionId: string; requestId: string; action: ChatAction };
 type EventPayloads = {
+  status: { phase: 'thinking' };
   session: Session;
-  trace: ChatTrace;
-  preview: PreviewPayload;
+  tool_start: { id: string; name: string; summary: string };
+  tool_result: { id: string; name: string; outcome: 'ok' | 'blocked' | 'error'; durationMs: number; summary: string; reasonCode?: string };
   cart: CartSnapshot;
-  delta: { text: string };
-  done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string; uiCards?: DishCard[] };
+  ui_cards: { type: 'dishes'; items: DishCard[] };
+  text_delta: { delta: string };
+  text_reset: Record<string, never>;
+  done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string;
+    approvalGate?: PreviewPayload; cartSummary?: CartSnapshot; toolTrace: ChatTrace[] };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -72,7 +76,7 @@ const prompts = [
   { label: 'Preview my order', text: 'Preview my order' },
 ];
 const emptyConstraints = { excludedAllergens: [], maxEtaMinutes: null };
-const eventTypes = new Set(['session', 'trace', 'preview', 'cart', 'delta', 'done', 'error']);
+const eventTypes = new Set(['status', 'session', 'tool_start', 'tool_result', 'cart', 'ui_cards', 'text_delta', 'text_reset', 'done', 'error']);
 
 function placementId(message: Message): string | undefined {
   if (message.role !== 'assistant') return;
@@ -128,7 +132,7 @@ async function readEvents(response: Response, receive: (event: ChatEvent) => voi
         const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
         if (!type || !eventTypes.has(type) || !data) continue;
         receive({ type, data: JSON.parse(data) } as ChatEvent);
-        if (type === 'done') complete = true;
+        if (type === 'done' || type === 'error') complete = true;
       }
       if (chunk.done) break;
     }
@@ -247,26 +251,35 @@ export default function GenieChatClient() {
     };
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(turn), signal,
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(turn), signal,
       });
       if (response.status === 401) { router.replace('/login'); return false; }
       if (!response.ok) throw await responseError(response, 'Couldn’t send this request.');
       await readEvents(response, (event) => {
         if (signal.aborted) return;
         switch (event.type) {
+          case 'status': break;
           case 'session': adoptSession(event.data); break;
           case 'cart': setCart(event.data); break;
-          case 'trace': updateAssistant((entry) => ({
-            ...entry, trace: entry.trace.some(({ id }) => id === event.data.id)
-              ? entry.trace.map((item) => item.id === event.data.id ? event.data : item)
-              : [...entry.trace, event.data],
-          })); break;
-          case 'preview': updateAssistant((entry) => ({ ...entry, preview: event.data })); break;
-          case 'delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.text })); break;
-          case 'done': updateAssistant((entry) => ({
-            ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
-            placedOrderId: event.data.placedOrderId, uiCards: event.data.uiCards,
-          })); break;
+          case 'tool_start':
+          case 'tool_result': {
+            const { id, name, summary } = event.data;
+            const trace: ChatTrace = event.type === 'tool_start' ? { id, tool: name, summary, status: 'running' }
+              : { id, tool: name, status: event.data.outcome, durationMs: event.data.durationMs, reasonCode: event.data.reasonCode };
+            updateAssistant((entry) => ({ ...entry, trace: entry.trace.some((item) => item.id === id)
+              ? entry.trace.map((item) => item.id === id ? trace : item) : [...entry.trace, trace] }));
+            break;
+          }
+          case 'ui_cards': updateAssistant((entry) => ({ ...entry, uiCards: event.data.items })); break;
+          case 'text_reset': updateAssistant((entry) => ({ ...entry, content: '' })); break;
+          case 'text_delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.delta })); break;
+          case 'done':
+            if (event.data.cartSummary) setCart(event.data.cartSummary);
+            updateAssistant((entry) => ({
+              ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
+              placedOrderId: event.data.placedOrderId, preview: event.data.approvalGate, trace: event.data.toolTrace,
+            }));
+            break;
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
       });
@@ -378,7 +391,10 @@ export default function GenieChatClient() {
               <button type="button" className={`${styles.quietButton} ${styles.mobileCart}`} onClick={() => cartDialog.current?.showModal()}>
                 View cart <span className="tabular-nums">{rupees(cart?.total ?? 0)}</span>
               </button>
-              <button type="button" className={styles.quietButton} disabled={busy !== null} onClick={() => {
+              <button type="button" className={styles.quietButton} disabled={busy === 'starting' || busy === 'cart'} onClick={() => {
+                work.current?.abort();
+                work.current = null;
+                setStreamKey(null);
                 setDraft('');
                 startWork('starting', (signal) => load(null, signal));
               }}>New chat</button>
@@ -429,7 +445,7 @@ export default function GenieChatClient() {
                 </article>
               );
             })}
-            {pending && !inlinePreview && <PreviewApprovalCard preview={null} pending={pending} {...previewActions} />}
+            {pending && !inlinePreview && !streamKey && <PreviewApprovalCard preview={null} pending={pending} {...previewActions} />}
           </div>
           <form onSubmit={onSubmit} className={styles.composer}>
             {usual.length > 0 && <section aria-label="Your usual">

@@ -21,6 +21,12 @@ const emails = Array.from({ length: 3 }, () => `api-chat-${randomUUID()}@example
 const accounts: Awaited<ReturnType<typeof signup>>[] = [];
 const timeout = 60000;
 
+function groqChunk(delta: object, finish_reason: string | null = null) {
+  return `data: ${JSON.stringify({ id: 'test-completion', object: 'chat.completion.chunk', created: 1,
+    model: 'openai/gpt-oss-120b', choices: [{ index: 0, delta, finish_reason }],
+  })}\n\n`;
+}
+
 function headers(index?: number) {
   return {
     'Content-Type': 'application/json',
@@ -28,22 +34,31 @@ function headers(index?: number) {
   };
 }
 
-async function turn(index: number, payload: Record<string, unknown>) {
+async function turn(index: number, payload: Record<string, unknown>, provider = 'fallback') {
   const response = await POST(new Request(base, {
-    method: 'POST', headers: headers(index),
+    method: 'POST', headers: { ...headers(index), Accept: 'text/event-stream' },
     body: JSON.stringify({ requestId: randomUUID(), ...payload }),
   }));
   expect(response.status).toBe(200);
   expect(response.headers.get('content-type')).toContain('text/event-stream');
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  const frames = (await response.text()).trim().split('\n\n').map((frame) => {
+  expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
+  expect(response.headers.get('x-accel-buffering')).toBe('no');
+  expect(response.headers.get('connection')).toBe('keep-alive');
+  const wire = (await response.text()).trim().split('\n\n').map((frame) => {
     const [event, data] = frame.split('\n');
     return { type: event.slice(7), data: JSON.parse(data.slice(6)) };
   });
+  const frames = wire.flatMap(({ type, data }) => {
+    if (type === 'tool_start' || type === 'tool_result') return [{ type: 'trace', data: { ...data, tool: data.name, status: data.outcome ?? 'running' } }];
+    if (type === 'text_delta') return [{ type: 'delta', data: { text: data.delta } }];
+    if (type === 'done' && data.approvalGate) return [{ type: 'preview', data: data.approvalGate }, { type, data }];
+    return [{ type, data }];
+  });
   const data = (type: string) => frames.find((frame) => frame.type === type)?.data;
-  expect(data('done')).toMatchObject({ provider: 'fallback', messageId: expect.any(String) });
+  expect(data('done')).toMatchObject({ provider, messageId: expect.any(String) });
   expect(data('error')).toBeUndefined();
-  return { session: data('session'), data, frames, reply: frames.filter(({ type }) => type === 'delta').map((frame) => frame.data.text).join('') };
+  const reply = frames.reduce((text, frame) => frame.type === 'text_reset' ? '' : frame.type === 'delta' ? text + frame.data.text : text, '');
+  return { session: data('session'), data, frames, wire, reply };
 }
 
 async function countOrders(index: number) {
@@ -110,6 +125,10 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     }));
     expect(search.reply).toContain('Chaat Hub 1');
     expect(search.data('done').uiCards).toEqual(expect.arrayContaining([expect.objectContaining({ restaurantId: 'R001', open: true })]));
+    const events = search.wire.map(({ type }) => type);
+    expect(search.wire[0]).toEqual({ type: 'status', data: { phase: 'thinking' } });
+    const ordered = ['tool_start', 'tool_result', 'ui_cards', 'text_delta', 'done'].map((type) => events.indexOf(type));
+    expect(ordered.every((index, i) => index >= 0 && (i === 0 || index > ordered[i - 1]))).toBe(true);
     expect(JSON.stringify(search.frames)).not.toMatch(/description(?:Raw|_raw)|tokenHash/);
     const added = await turn(0, { sessionId, message: 'add D0003' });
     expect(added.data('cart')).toMatchObject({ total: 343, items: [{ dishId: 'D0003', quantity: 1 }] });
@@ -146,6 +165,131 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     });
     expect((await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(1) }))).status).toBe(404);
     expect(await getDb().$count(auditLog, and(eq(auditLog.userId, accounts[0].user.id), eq(auditLog.tool, 'place_order')))).toBe(1);
+  }, timeout);
+
+  it('returns JSON by default and streams a replay only when explicitly requested', async () => {
+    const body = { message: 'search Chaat Hub 1', requestId: randomUUID() };
+    const response = await POST(new Request(base, { method: 'POST', headers: headers(2), body: JSON.stringify(body) }));
+    expect(response.headers.get('content-type')).toContain('application/json');
+    const json = await response.json();
+    expect(json).toMatchObject({ text: expect.stringContaining('Chaat Hub 1'), provider: 'fallback', model: 'offline',
+      toolTrace: [expect.objectContaining({ tool: 'search_restaurants', status: 'ok' })], uiCards: expect.any(Array) });
+    const replay = await POST(new Request(base, { method: 'POST', headers: headers(2), body: JSON.stringify({ ...body, stream: true }) }));
+    expect(replay.headers.get('content-type')).toContain('text/event-stream');
+    expect(await replay.text()).toContain(json.messageId);
+  }, timeout);
+
+  it('fails over from Gemini 503s to a streaming Groq reply using the same turn', async () => {
+    vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key');
+    vi.stubEnv('GROQ_API_KEY', 'test-groq-key');
+    const originalFetch = globalThis.fetch;
+    const providers: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === 'generativelanguage.googleapis.com') {
+        providers.push('gemini');
+        return Response.json({ error: { code: 503, status: 'UNAVAILABLE', message: 'overloaded' } }, { status: 503 });
+      }
+      if (url.hostname !== 'api.groq.com') return originalFetch(input, options);
+      providers.push('groq');
+      expect(JSON.parse(String(options?.body)).stream).toBe(true);
+      return new Response(groqChunk({ content: 'I can help you choose dinner. ' }) + groqChunk({ content: 'What sounds good?' }) +
+        groqChunk({}, 'stop') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    try {
+      const result = await turn(2, { message: 'Hello' }, 'groq');
+      expect(providers).toEqual(['gemini', 'gemini', 'gemini', 'groq']);
+      expect(result.reply).toBe('I can help you choose dinner. What sounds good?');
+      expect(result.wire.filter(({ type }) => type === 'text_delta').length).toBeGreaterThan(1);
+      expect(result.data('done')).toMatchObject({ model: 'openai/gpt-oss-120b', fallbackReason: expect.stringContaining('503') });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubEnv('GEMINI_API_KEY', '');
+      vi.stubEnv('GROQ_API_KEY', '');
+    }
+  }, timeout);
+
+  it('clears checked partial text when a hosted response fails mid-stream', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'test-groq-key');
+    const originalFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    const failProvider = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== 'api.groq.com') return originalFetch(input, options);
+      return new Response(new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode(groqChunk({ content: 'I have a suggestion. ' })));
+          await failProvider.promise;
+          controller.error(new Error('Provider disconnected'));
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    try {
+      const response = await POST(new Request(base, {
+        method: 'POST', headers: headers(2), body: JSON.stringify({ message: 'Hello', stream: true }),
+      }));
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let wire = '';
+      while (!wire.includes('I have a suggestion.')) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error('The first checked sentence did not stream before the provider finished');
+        wire += decoder.decode(chunk.value, { stream: true });
+      }
+      failProvider.resolve();
+      for (;;) {
+        const chunk = await reader.read();
+        wire += decoder.decode(chunk.value, { stream: !chunk.done });
+        if (chunk.done) break;
+      }
+      expect(wire.indexOf('event: text_reset')).toBeGreaterThan(wire.indexOf('I have a suggestion.'));
+      expect(wire).toContain('"provider":"fallback"');
+      expect(wire).toContain('event: done');
+    } finally {
+      failProvider.resolve();
+      vi.unstubAllGlobals();
+      vi.stubEnv('GROQ_API_KEY', '');
+    }
+  }, timeout);
+
+  it('aborts the provider when the reader cancels and records a settled reply for the request ID', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'test-groq-key');
+    const originalFetch = globalThis.fetch;
+    const entered = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== 'api.groq.com') return originalFetch(input, options);
+      return new Promise<Response>((_, reject) => {
+        const onAbort = () => { aborted.resolve(); reject(options?.signal?.reason); };
+        if (options?.signal?.aborted) onAbort();
+        else options?.signal?.addEventListener('abort', onAbort, { once: true });
+        entered.resolve();
+      });
+    });
+    const body = { message: 'Hello', requestId: randomUUID() };
+    const send = (stream: boolean) => POST(new Request(base, {
+      method: 'POST', headers: headers(2), body: JSON.stringify({ ...body, stream }),
+    }));
+    try {
+      const response = await send(true);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: status');
+      await entered.promise;
+      await reader.cancel();
+      await aborted.promise;
+      let replay = await send(false);
+      for (let attempt = 0; replay.status === 409 && attempt < 10; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        replay = await send(false);
+      }
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ error: 'This chat reply was stopped.' });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubEnv('GROQ_API_KEY', '');
+    }
   }, timeout);
 
   it('keeps a general profile question as text without issuing dish discovery', async () => {
@@ -190,7 +334,7 @@ describe('Genie chat API with the offline provider and real MCP', () => {
       return original(request);
     });
     const send = (requestId: string) => POST(new Request(base, {
-      method: 'POST', headers: headers(1), body: JSON.stringify({ sessionId, requestId, message: 'cart' }),
+      method: 'POST', headers: { ...headers(1), Accept: 'text/event-stream' }, body: JSON.stringify({ sessionId, requestId, message: 'cart' }),
     }));
     const requestId = randomUUID();
     const first = await send(requestId);

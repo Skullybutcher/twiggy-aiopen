@@ -45,7 +45,7 @@ There are 26 REST method/path contracts across 18 API paths. The separate /mcp t
 | `POST /api/orders/[id]/cancel` | Either | Cancels an owned `PLACED` or `ACCEPTED` order. A later status yields HTTP 409 with `ORDER_NOT_CANCELLABLE`. |
 | `GET /api/orders/[id]/events` | Either | Server-sent `order` events with the current order and `canCancel`. Checks for changes every three seconds and closes at a terminal state or after up to 50 seconds. |
 | `GET /api/chat` | Session | Optional `sessionId` query parameter. Creates or reloads an owned session and returns `session`, `messages`, and `cart`. |
-| `POST /api/chat` | Session | Optional `sessionId` and `requestId`, with `message` or `action` (`confirm`, `confirm_high_value`, `reject`). Returns streamed `session`, `trace`, `cart`, `preview`, `delta`, `done`, and `error` events as applicable. The `done` event includes `provider`, `messageId`, and a fallback reason when available. |
+| `POST /api/chat` | Session | Optional `sessionId` and `requestId`, with `message` or `action` (`confirm`, `confirm_high_value`, `reject`). Returns a JSON turn with `session`, `text`, `provider`, `model`, `messageId`, `toolTrace`, and applicable cards, approval, or cart data. Use `Accept: text/event-stream` or `stream: true` for SSE. |
 | `GET /api/tokens` | Session | Lists token metadata and recent audit activity. |
 | `POST /api/tokens` | Session | `label`, optional `spendLimit` (positive integer rupees), optional `expiresInDays` (1–365, default 90). HTTP 201 returns `tokenId`, `token`, `label`, `spendLimit`, and `expiresAt`. |
 | `DELETE /api/tokens` | Session | `id` query parameter or JSON body with `id`. Revokes an owned token and returns `{revoked:true}`. |
@@ -54,6 +54,8 @@ There are 26 REST method/path contracts across 18 API paths. The separate /mcp t
 REST restaurant search defaults to 20 results and allows up to 50. For the same filters, send the returned `nextCursor` as `cursor` for the next page. Search ranks open restaurants first, then rating descending, ETA ascending, and ID. The current availability flag can change ordering between requests.
 
 Invalid request bodies or query values generally give HTTP 400, missing or invalid credentials give 401, missing owned resources give 404, state conflicts give 409, and semantic cart or order guardrail refusals give 422. An invalid confirmation gives 400, while expired or stale confirmations give 409.
+
+Chat SSE opens with `status` and sends `session`, `tool_start`, `tool_result`, `cart`, `ui_cards`, and `text_delta` as applicable. `text_reset` clears partial text when a provider attempt fails. `done` supplies the answering provider and model, the settled trace, and any active approval preview. The same request ID replays the saved turn without rerunning its tools.
 
 ### Eval token
 
