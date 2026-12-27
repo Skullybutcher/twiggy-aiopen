@@ -146,7 +146,7 @@ export function Navbar({ email }: { email: string | null }) {
           {accountEmail && profile && (
             <div className={styles.context}>
               <Link href="/profile" className={styles.chip} onClick={() => setPanel(undefined)}>
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="var(--primary)" strokeWidth="1.25" aria-hidden="true">
                   <path d="M12.25 6.25c0 3.1-4.25 6.75-4.25 6.75S3.75 9.35 3.75 6.25a4.25 4.25 0 1 1 8.5 0Z" />
                   <circle cx="8" cy="6.25" r="1.25" />
                 </svg>
@@ -157,13 +157,13 @@ export function Navbar({ email }: { email: string | null }) {
                   aria-label={`Active guardrails, ${dietLabels[profile.diet]}, ${profile.allergens.length} allergen${profile.allergens.length === 1 ? '' : 's'}`}
                   aria-controls={guardId} onClick={() => setPanel(guardOpen ? undefined : 'guardrails')}>
                   <span className={styles.dot} data-diet={profile.diet} aria-hidden="true" />
-                  {dietLabels[profile.diet]}
-                  {profile.allergens.length > 0 && <>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  {profile.allergens.length > 0 && <span className={styles.count}>
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
                       <path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6z" />
+                      <path d="m8.5 12 2.5 2.5 4.5-5" />
                     </svg>
-                    <span className={styles.count}>{profile.allergens.length}</span>
-                  </>}
+                    {profile.allergens.length}
+                  </span>}
                 </button>
                 <section id={guardId} hidden={!guardOpen} className={styles.guardPanel} aria-label="Active guardrails">
                   <div className={styles.guardHeading}>
