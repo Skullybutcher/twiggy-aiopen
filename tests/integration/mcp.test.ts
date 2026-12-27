@@ -1,4 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { POST as share } from '@/app/api/group/route';
+import { DELETE as closeGroup } from '@/app/api/group/[token]/route';
+import { POST as guestAdd } from '@/app/api/group/[token]/items/route';
+import { GET as events } from '@/app/api/orders/[id]/events/route';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -8,7 +12,7 @@ import { POST as evalToken } from '@/app/api/eval/token/route';
 import { POST as mcp } from '@/app/mcp/route';
 import { getGenieLlmTools } from '@/agent/mcp-bridge';
 import { getDb } from '@/db';
-import { apiTokens, auditLog, carts, confirmations, orders, users } from '@/db/schema';
+import { apiTokens, auditLog, carts, confirmations, dishes, orders, restaurants, sessions, users } from '@/db/schema';
 import { createApiToken, revokeApiToken } from '@/services/tokens';
 
 if (!process.env.DATABASE_URL) {
@@ -137,6 +141,24 @@ async function preview(token: string) {
   return { ...result, ...z.object({
     confirmation_id: z.uuid(), expires_at: z.iso.datetime(), safety_receipt: jsonObject,
   }).parse(result) };
+}
+
+const orderCount = (account: Account) => getDb().$count(orders, eq(orders.userId, account.userId));
+
+async function rejectPlacement(account: Account, args: Record<string, unknown>, reasonCode: string, message: string, suggestedNextStep: string) {
+  expect(await refusal(account.token, 'place_order', args, reasonCode)).toEqual({
+    reasonCode, message, suggestedNextStep, details: {},
+  });
+  expect(await orderCount(account)).toBe(0);
+}
+
+async function sessionHeaders(account: Account) {
+  const secret = randomBytes(32).toString('hex');
+  await getDb().insert(sessions).values({
+    userId: account.userId, tokenHash: createHash('sha256').update(secret).digest('hex'),
+    expiresAt: new Date(Date.now() + 3600000),
+  });
+  return { cookie: `twiggy_session=${secret}` };
 }
 
 describe('Streamable HTTP MCP with Neon', () => {
@@ -320,6 +342,113 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(await success(veg.token, 'view_cart')).toEqual(before);
   }, timeout);
 
+  it('rejects missing, malformed, foreign and expired confirmations without creating orders', async () => {
+    const owner = await provision('veg');
+    const other = await provision('veg');
+    await setQuantity(owner.token, 1);
+    const { confirmation_id } = await preview(owner.token);
+    const missing = await call(owner.token, 'place_order');
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toBe('Input validation error: Invalid arguments for tool place_order: confirmation_id: Invalid input: expected string, received undefined');
+    expect(missing.structuredContent).toBeUndefined();
+    expect(await orderCount(owner)).toBe(0);
+    for (const [account, id] of [[owner, 'bad-id'], [other, confirmation_id]] as const) {
+      await rejectPlacement(account, { confirmation_id: id }, 'CONFIRMATION_INVALID', 'Invalid confirmation',
+        'Preview the cart and ask the user to approve it.');
+    }
+    await getDb().update(confirmations).set({ expiresAt: new Date(0) }).where(eq(confirmations.id, confirmation_id));
+    await rejectPlacement(owner, { confirmation_id }, 'CONFIRMATION_EXPIRED',
+      'Confirmation expired. Preview the cart again.', 'Preview the cart again and ask the user to approve it.');
+  }, timeout);
+
+  it('combines profile and cart allergens, preserving exclusions until clear or checkout', async () => {
+    const owner = await provision('veg');
+    const token = owner.token;
+    const id = randomUUID();
+    const db = getDb();
+    const [source] = await db.select().from(dishes).where(eq(dishes.id, dishId.safe));
+    await db.insert(dishes).values({ ...source, id, name: id, allergens: ['peanut', 'dairy'] });
+    try {
+      const filter = { exclude_allergens: ['dairy'] };
+      const search = await success(token, 'search_restaurants', { query: openName, ...filter });
+      expect(z.object({ allergen: z.number() }).parse(search.excludedCounts).allergen).toBeGreaterThan(0);
+      expect(JSON.stringify(search.restaurants)).not.toContain(id);
+      expect(await success(token, 'view_cart')).toMatchObject({ excluded_allergens: [] });
+      const blocked = async (args: object) => {
+        const matchedAllergens = ['peanut', 'dairy'];
+        expect(await refusal(token, 'add_to_cart', { dish_id: id, quantity: 1, ...args }, 'ALLERGEN_CONFLICT')).toEqual({
+          reasonCode: 'ALLERGEN_CONFLICT', matchedAllergens, details: { matchedAllergens },
+          message: 'Blocked: this dish conflicts with your allergen restrictions (peanut, dairy).',
+          suggestedNextStep: 'Choose a dish without your restricted allergens.',
+        });
+      };
+      await blocked(filter);
+      const add = () => success(token, 'add_to_cart', { dish_id: dishId.safe, quantity: 1, ...filter });
+      await add();
+      await setQuantity(token, 2);
+      await blocked({});
+      expect(await success(token, 'view_cart')).toMatchObject({ excluded_allergens: ['dairy'], total: 686 });
+      expect(await setQuantity(token, 0)).toMatchObject({ excluded_allergens: [], items: [] });
+      await add();
+      expect(await orderCount(owner)).toBe(0);
+      await success(token, 'place_order', { confirmation_id: (await preview(token)).confirmation_id });
+      expect(await success(token, 'view_cart')).toMatchObject({ excluded_allergens: [], items: [] });
+      expect(await orderCount(owner)).toBe(1);
+    } finally {
+      await db.delete(dishes).where(eq(dishes.id, id));
+    }
+  }, timeout);
+
+  it('rechecks live restaurant availability at placement', async () => {
+    const owner = await provision('veg');
+    const db = getDb();
+    const id = randomUUID();
+    const [restaurant] = await db.select().from(restaurants).where(eq(restaurants.id, openId));
+    const [dish] = await db.select().from(dishes).where(eq(dishes.id, dishId.safe));
+    await db.insert(restaurants).values({ ...restaurant, id, name: id });
+    try {
+      await db.insert(dishes).values({ ...dish, id, restaurantId: id });
+      await success(owner.token, 'add_to_cart', { dish_id: id, quantity: 1 });
+      const { confirmation_id } = await preview(owner.token);
+      await db.update(restaurants).set({ isOpen: false }).where(eq(restaurants.id, id));
+      await rejectPlacement(owner, { confirmation_id }, 'RESTAURANT_CLOSED', 'This restaurant is closed.', 'Choose an open restaurant.');
+    } finally {
+      await db.update(restaurants).set({ isOpen: true }).where(eq(restaurants.id, id));
+      await db.delete(confirmations).where(eq(confirmations.userId, owner.userId));
+      await db.delete(carts).where(eq(carts.userId, owner.userId));
+      await db.delete(restaurants).where(eq(restaurants.id, id));
+    }
+  }, timeout);
+
+  it('isolates group revocation and SSE, and rejects a host preview invalidated by a guest', async () => {
+    const host = await provision('veg');
+    const other = await provision('veg');
+    await setQuantity(host.token, 1);
+    const { confirmation_id } = await preview(host.token);
+    const shared = await share(new Request(url + '/api/group', { method: 'POST', headers: await sessionHeaders(host) }));
+    expect(shared.status).toBe(201);
+    const { token } = z.object({ token: z.string() }).parse(await shared.json());
+    const path = url + '/api/group/' + token;
+    const context = { params: Promise.resolve({ token }) };
+    expect((await closeGroup(new Request(path, { method: 'DELETE', headers: await sessionHeaders(other) }), context)).status).toBe(404);
+    const guest = await guestAdd(new Request(path + '/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ guestName: 'Sam', dishId: dishId.safe, quantity: 1 }),
+    }), context);
+    expect(guest.status).toBe(200);
+    expect(await guest.json()).toEqual({ added: true });
+    await rejectPlacement(host, { confirmation_id }, 'CONFIRMATION_STALE',
+      'Cart or preview changed. Preview the cart again.', 'Preview the updated cart and ask the user to approve it.');
+    const placed = await success(host.token, 'place_order', { confirmation_id: (await preview(host.token)).confirmation_id });
+    const id = z.uuid().parse(placed.order_id);
+    const stream = (headers?: HeadersInit) => events(new Request(url + '/api/orders/' + id + '/events', { headers }),
+      { params: Promise.resolve({ id }) });
+    expect((await stream()).status).toBe(401);
+    expect((await stream({ authorization: 'Bearer ' + other.token })).status).toBe(404);
+    expect(await orderCount(host)).toBe(1);
+    expect(await orderCount(other)).toBe(0);
+  }, timeout);
+
   it('rejects forged, foreign, stale, and expired confirmations', async () => {
     await setQuantity(veg.token, 1);
     const approved = await preview(veg.token);
@@ -333,17 +462,20 @@ describe('Streamable HTTP MCP with Neon', () => {
   }, timeout);
 
   it('requires a high-value acknowledgement, enforces token spend, and reuses the placed order on retry', async () => {
-    await setQuantity(veg.token, 7);
-    const approved = await preview(veg.token);
+    const high = await provision('veg');
+    await setQuantity(high.token, 7);
+    const approved = await preview(high.token);
     expect(approved).toMatchObject({ total: mealPrice * 7, requires_high_value_ack: true });
     const args = { confirmation_id: approved.confirmation_id };
-    await refusal(veg.token, 'place_order', args, 'HIGH_VALUE_CONFIRM_REQUIRED');
-    const limited = await createApiToken(veg.userId, { label: 'MCP limited fixture', spendLimit: 2000 });
+    await rejectPlacement(high, args, 'HIGH_VALUE_CONFIRM_REQUIRED', 'Orders above ₹2,000 require a separate acknowledgement.',
+      'Ask for a separate acknowledgement before retrying.');
+    const limited = await createApiToken(high.userId, { label: 'MCP limited fixture', spendLimit: 2000 });
     const acknowledged = { ...args, high_value_ack: true };
     await refusal(limited.token, 'place_order', acknowledged, 'SPEND_LIMIT_EXCEEDED');
-    const placed = await success(veg.token, 'place_order', acknowledged);
+    const placed = await success(high.token, 'place_order', acknowledged);
     expect(placed).toMatchObject({ total: mealPrice * 7, status: 'PLACED', already_placed: false });
-    expect(await success(veg.token, 'place_order', acknowledged)).toEqual({ ...placed, already_placed: true });
+    expect(await success(high.token, 'place_order', acknowledged)).toEqual({ ...placed, already_placed: true });
+    expect(await orderCount(high)).toBe(1);
   }, timeout);
 
   it('isolates order reads and cancels, then advances the owner’s order past cancellation', async () => {
