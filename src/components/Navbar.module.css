@@ -129,7 +129,8 @@
 }
 
 .avatar {
-  width: 44px;
+  width: 38px;
+  min-height: 38px;
   padding: 0;
   background: var(--primary-soft);
   color: var(--on-primary-soft);
