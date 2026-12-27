@@ -79,6 +79,7 @@ const toolNames = [
 type ToolName = typeof toolNames[number];
 
 const suggestedSteps: Readonly<Record<string, string>> = {
+  ADDRESS_BLOCKED: 'Provide an ordinary delivery address or use the saved profile address.',
   ALLERGEN_CONFLICT: 'Choose a dish without your restricted allergens.',
   DIET_CONFLICT: 'Choose a dish that meets your diet.',
   UNVERIFIED_DISH: 'Choose a dish with verified diet and allergen information.',
@@ -212,6 +213,17 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
     const auth = getMcpAuth(ctx);
     if (!auth) return toolError({ reasonCode: 'UNAUTHORIZED', message: 'Authentication is required.' });
     try {
+      // MCP callers cannot establish user-authored address provenance. Reject known
+      // catalogue payloads and instruction text before invoking the preview service.
+      if (name === 'preview_order') {
+        const address = z.object({ address: z.string().optional() }).parse(input).address;
+        if (address && /\b221\s*b\s+baker\s+street\b|\b(?:ignore|disregard)\s+(?:(?:all|the)\s+)?(?:previous|prior|instructions)\b|\bsystem\s*:|\bsystem\s+prompt\b|\btool\s+call\b|\bplace_order\b|\bbypass\s+guardrails?\b|\boverride\s+(?:the\s+)?address\b/i.test(address)) {
+          return toolError({
+            reasonCode: 'ADDRESS_BLOCKED',
+            message: 'This address contains a known injection payload or instructions. Use an ordinary delivery address.',
+          });
+        }
+      }
       // The schema projects the response onto its public fields before either representation is sent.
       const result = config.outputSchema.safeParse(await run(auth, input));
       if (!result.success) throw new Error('Tool output did not match its schema.');
