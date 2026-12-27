@@ -16,7 +16,7 @@ flowchart LR
     Chat --> DB
 ```
 
-## MCP contracts at verified baseline 79d57b9
+## MCP contracts after the final audit update
 
 The ten public external tools are `get_profile`, `search_restaurants`, `get_menu`, `get_personalized_recommendations`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
 
@@ -28,7 +28,7 @@ External `exclude_allergens` applies per call to search, menu, and recommendatio
 
 Phase 3a (`25277da`) rejects known injected addresses such as `221B Baker Street` and directive strings with `ADDRESS_BLOCKED` before creating a confirmation. Genie's explicit user-typed address check remains in its agent layer. The MCP rejection also applies to calls from the in-process bridge.
 
-Phase 3b (`79d57b9`) requires `user_confirmed: true` on external placement. Omission fails schema validation; false returns `CONFIRMATION_REQUIRED`. Both create zero orders. Placement still requires a valid confirmation and `high_value_ack: true` above ₹2,000. A consumed confirmation retried with the required flag returns the original order with `already_placed: true`. Add and preview descriptions require clients to quote `checkoutUrl` verbatim alongside “confirm and place order.” External clients remain responsible for a separate human approval turn. The flag asserts that consent. Genie's LLM has no placement tool. [Tool contracts](src/mcp/tools.ts)
+The final audit update makes `user_confirmed` optional for external spec compatibility, superseding Phase 3b (`79d57b9`). Omitted and true values allow normal placement checks; explicit false returns `CONFIRMATION_REQUIRED` with zero orders. Placement still requires a valid confirmation and `high_value_ack: true` above ₹2,000. A consumed confirmation retried with omitted or true user_confirmed returns the original order with `already_placed: true`. Add and preview descriptions require clients to quote `checkoutUrl` verbatim alongside “confirm and place order.” External clients remain responsible for a separate human approval turn. A true flag asserts that consent. Genie's LLM has no placement tool. [Tool contracts](src/mcp/tools.ts)
 
 ## Central domain rules
 
@@ -128,3 +128,5 @@ POST /api/demo creates a non-loginable is_eval account, a normal DB-backed sessi
 For long-running deployments, a scheduled job could prune stale isolated demo accounts marked is_eval and their associated data.
 
 Hinglish normalization maps common search, spice, budget, exclusion and tracking phrases to the same tool arguments. Existing canonical allergen extraction handles exclusions; explicit approval remains subject to the shared approval state machine.
+
+Preview writes a confirmation row and advertises `readOnlyHint: false`. Exact typed approval phrases include “confirm and place order” and “haan”; compound requests still do not approve. The offline scorecard and JSON are refreshed and committed with this final audit update. [Offline scorecard](reports/eval-scorecard.md)

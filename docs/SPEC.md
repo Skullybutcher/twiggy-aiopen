@@ -19,7 +19,7 @@ Rate limiting uses a rolling minute per serverless instance. Signup and login al
 
 ## REST API
 
-There are 26 REST method/path contracts across 18 API paths. The separate /mcp transport exports GET, POST and DELETE.
+There are 32 REST method/path contracts across 23 API paths. The separate /mcp transport exports GET, POST and DELETE.
 
 **Session** means the authenticated cookie. **Either** means a valid bearer token or session. Inputs are JSON bodies unless noted. Business errors from cart and order operations can include `error.reasonCode`, `error.message`, and `error.details`.
 
@@ -49,7 +49,13 @@ There are 26 REST method/path contracts across 18 API paths. The separate /mcp t
 | `GET /api/tokens` | Session | Lists token metadata and recent audit activity. |
 | `POST /api/tokens` | Session | `label`, optional `spendLimit` (positive integer rupees), optional `expiresInDays` (1–365, default 90). HTTP 201 returns `tokenId`, `token`, `label`, `spendLimit`, and `expiresAt`. |
 | `DELETE /api/tokens` | Session | `id` query parameter or JSON body with `id`. Revokes an owned token and returns `{revoked:true}`. |
-| `POST /api/eval/token` | Public | Strict JSON with `diet`, `allergens`, `city`, and positive integer `budget`. Creates an isolated eval user and returns HTTP 201 with only `token`. |
+| `POST /api/eval/token` | Public | Optional diet, allergens, city, budget, budgetCap, name. Positive integer budget aliases must agree when both supplied. Legacy four-field requests return HTTP 201 with `{token}`; other valid requests return `{token,userId,email,profile:{city,diet,allergens,budgetCap}}`. |
+| `POST /api/group` | Session host | Creates or renews a 30-minute invite for an active cart. HTTP 201 returns token, sharePath, expiresAt; empty cart gives 409. |
+| `GET /api/group/[token]` | Public valid link | Returns expiry, restaurant, host-filtered permitted dishes and attributed cart. `?cart=1` omits menu. |
+| `DELETE /api/group/[token]` | Session host | Closes an owned link with `{closed:true}`. Foreign links return 404. |
+| `POST /api/group/[token]/items` | Public valid link | guestName, dishId, quantity (1–5). Add-only with host guardrails; returns `{added:true}`. Invalid or expired links give 404/410. |
+| `POST /api/voice/stt` | Session | Multipart audio, WebM/Ogg/WAV, up to 5 MB. Groq Whisper returns `{text}`. Invalid audio gives 400/413; upstream failure gives 503. |
+| `POST /api/voice/tts` | Session | JSON text, 1–200 spoken characters after cleanup. Groq Orpheus returns audio/wav. Upstream failure gives 503 for browser synthesis fallback. |
 
 REST restaurant search defaults to 20 results and allows up to 50. For the same filters, send the returned `nextCursor` as `cursor` for the next page. Search ranks open restaurants first, then rating descending, ETA ascending, and ID. The current availability flag can change ordering between requests.
 
@@ -65,7 +71,7 @@ For example, send the JSON below with `Content-Type: application/json`.
 {"diet":"veg","allergens":["peanut"],"city":"Bangalore","budget":500}
 ```
 
-The resulting user has a Bengaluru profile, a non-loginable password sentinel, and a token valid for 90 days. Use the returned credential as `Authorization: Bearer <MCP_TOKEN>` on MCP requests.
+The resulting user has a Bengaluru profile, a non-loginable password sentinel, and a token valid for 90 days. Use the returned credential as `Authorization: Bearer <MCP_TOKEN>` on MCP requests. Expanded inputs default to veg, no allergens, Bengaluru, and ₹500. Supplying name or budgetCap, or omitting a legacy field, selects the expanded response. Token expiry leaves the account in Neon. The CLI cleans its own tracked users and verifies cleanup; standalone provisioning requires explicit cleanup.
 
 ## MCP contract
 
@@ -73,17 +79,26 @@ The resulting user has a Bengaluru profile, a non-loginable password sentinel, a
 
 | Tool | Input | Structured output highlights |
 | --- | --- | --- |
+| `get_profile` | Empty object | Authenticated city, diet, allergens, budgetCap only |
 | `search_restaurants` | Optional `query`, `cuisine`, `veg_only`, `max_price`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`, `exclude_allergens`, `limit` (1–20, default 5) | `restaurants`, up to five `matchingDishes` per restaurant, `excludedCounts`, `nextCursor`. Cursor-based follow-up is available via REST. |
 | `get_menu` | `restaurant_id`, optional `max_price`, `max_spice`, `exclude_allergens` | `restaurant`, `permitted_dishes`, `blocked_dishes` with `reasonCode` and `message` |
 | `add_to_cart` | `dish_id`, `quantity` (0–20), optional `max_total`, `replace_cart`, `max_eta_minutes`, `exclude_allergens` | Updated cart with items, total, `budgetCap`, `etaMinutes`, `excluded_allergens`, `max_eta_minutes`, and warnings |
 | `view_cart` | Empty object | Current cart, with the same schema as `add_to_cart` |
 | `preview_order` | Optional `address`, `max_eta_minutes` | `confirmation_id`, `expires_at`, `restaurant`, `items`, `total`, `eta_minutes`, `address`, `safety_receipt`, `requires_high_value_ack` |
-| `place_order` | `confirmation_id`; `high_value_ack: true` required above ₹2,000 | `order_id`, `status`, `total`, `promised_eta`, `address`, `placed_at`, `already_placed` |
+| `place_order` | `confirmation_id`; optional boolean `user_confirmed` (false rejects); `high_value_ack: true` required above ₹2,000 | `order_id`, `status`, `total`, `promised_eta`, `address`, `placed_at`, `already_placed` |
 | `track_order` | `order_id` | `order_id`, `status`, `timeline`, `eta_remaining_minutes`, `total`, `promised_eta` |
 | `cancel_order` | `order_id` | `order_id`, `status` |
 | `get_personalized_recommendations` | Optional `limit` (3 or 5, default 5), `max_price`, `max_eta_minutes`, `exclude_allergens` | `recommendations` with live dish and restaurant fields and `memoryReason`, plus a `coldStart` flag |
 
 The MCP `safety_receipt` has `diet_checked`, `allergens_checked`, `budget_cap`, `total`, `restaurant_open`, `warnings`, and `disclaimer`. Item records retain camelCase fields such as `dishId` and `unitPrice`. The cart constraint outputs specifically use `excluded_allergens` and `max_eta_minutes`. [Tool schemas](../src/mcp/tools.ts)
+
+The server exposes ten public tools. Preview creates a confirmation row and advertises `readOnlyHint: false`, as does cart mutation. Placement and cancellation carry destructive hints. Other tools carry read-only hints. Supported revisions are `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, and `2024-10-07`.
+
+External placement accepts omitted or true `user_confirmed` for spec compatibility. Explicit false returns `CONFIRMATION_REQUIRED` with zero orders. External clients must obtain human approval in a separate turn. Successful replay returns the original order with `already_placed: true`. Add and preview include checkoutUrl, requiresUserConfirmation, and nextStepMessage. Clients must quote checkoutUrl verbatim alongside “confirm and place order.” Pass max_total or replace_cart only when explicitly requested.
+
+External preview rejects known injected addresses, including punctuation variants of 221B Baker Street and directive strings, with `ADDRESS_BLOCKED` before creating any confirmation. Search, menu, and recommendation exclusions apply per call; successful cart additions persist exclusions until clear or checkout. Business refusals include matching structuredContent and JSON text; allergen refusals expose matchedAllergens.
+
+Voice routes check foreign Origin first (403), then session auth (401). Recordings and reply text pass through the app to Groq. Group invites grant add-only access, invalidate previews on guest edits, and close transactionally on checkout. Combined quantities show the latest guest attribution. Exact typed approval phrases include “confirm and place order” and “haan”; compound requests do not approve.
 
 ## Commerce, safety, and state
 

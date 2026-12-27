@@ -1,6 +1,6 @@
 import { normalizeAllergens, tightenEtaLimit } from './guardrails';
 
-const affirmatives = new Set(['yes', 'yes please', 'confirm', 'place order', 'go ahead', 'confirm order', 'proceed']);
+const affirmatives = new Set(['yes', 'yes please', 'confirm', 'place order', 'go ahead', 'confirm order', 'proceed', 'confirm and place order', 'haan']);
 
 export function classifyApprovalIntent(text: string): 'approve' | 'reject' | 'other' {
   // Preserve question marks: "yes?" is not an affirmative.

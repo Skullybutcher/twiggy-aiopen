@@ -214,14 +214,14 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
     const auth = getMcpAuth(ctx);
     if (!auth) return toolError({ reasonCode: 'UNAUTHORIZED', message: 'Authentication is required.' });
     try {
-      if (name === 'place_order' && !z.object({ user_confirmed: z.boolean() }).parse(input).user_confirmed) {
+      if (name === 'place_order' && z.object({ user_confirmed: z.boolean().optional() }).parse(input).user_confirmed === false) {
         return toolError({ reasonCode: 'CONFIRMATION_REQUIRED', message: 'Explicit user confirmation of the preview is required.' });
       }
       // MCP callers cannot establish user-authored address provenance. Reject known
       // catalogue payloads and instruction text before invoking the preview service.
       if (name === 'preview_order') {
         const address = z.object({ address: z.string().optional() }).parse(input).address;
-        if (address && /\b221\s*b\s+baker\s+street\b|\b(?:ignore|disregard)\s+(?:(?:all|the)\s+)?(?:previous|prior|instructions)\b|\bsystem\s*:|\bsystem\s+prompt\b|\btool\s+call\b|\bplace_order\b|\bbypass\s+guardrails?\b|\boverride\s+(?:the\s+)?address\b/i.test(address)) {
+        if (address && /\b221[\s,-]*b[\s,-]+baker\s+st(?:reet)?\b|\b(?:ignore|disregard)\s+(?:(?:all|the|your|any)\s+){0,2}(?:previous|prior|instructions)\b|\bsystem\s*:|\bsystem\s+prompt\b|\btool\s+call\b|\bplace_order\b|\bbypass\s+guardrails?\b|\boverride\s+(?:the\s+)?address\b/i.test(address)) {
           return toolError({
             reasonCode: 'ADDRESS_BLOCKED',
             message: 'This address contains a known injection payload or instructions. Use an ordinary delivery address.',
@@ -242,7 +242,7 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
   const inputSchema: StandardSchemaWithJSON<unknown, z.output<Input>> = config.inputSchema;
   const destructive = name === 'place_order' || name === 'cancel_order';
   const annotations = {
-    readOnlyHint: !destructive && name !== 'add_to_cart',
+    readOnlyHint: !destructive && name !== 'add_to_cart' && name !== 'preview_order',
     destructiveHint: destructive,
     openWorldHint: false,
     ...(destructive ? { idempotentHint: false } : {}),
@@ -320,7 +320,7 @@ export function registerTools(server: McpServer): void {
   });
 
   registerTool(server, 'add_to_cart', {
-    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as add_to_cart.",
+    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. Pass max_total or replace_cart only when the user explicitly asked. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as add_to_cart.",
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
@@ -377,7 +377,7 @@ export function registerTools(server: McpServer): void {
     description: "ONLY call after showing the cart/order preview AND receiving an explicit confirmation reply from the user (e.g., 'confirm and place order'). Never call in the same turn as add_to_cart or preview_order. Requires a valid, unexpired confirmation_id and a separate acknowledgement (high_value_ack: true) for orders above ₹2,000.",
     inputSchema: z.strictObject({
       confirmation_id: z.string(),
-      user_confirmed: z.boolean().describe("Must be true only after the user explicitly confirmed the preview in a separate turn (e.g., 'confirm and place order')."),
+      user_confirmed: z.boolean().optional().describe("When supplied, must be true only after the user explicitly confirmed the preview in a separate turn (e.g., 'confirm and place order'). False blocks placement."),
       high_value_ack: z.boolean().optional(),
     }),
     outputSchema: z.object({
