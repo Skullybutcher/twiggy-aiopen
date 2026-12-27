@@ -53,9 +53,6 @@ const steps = [
 ];
 
 export default function GettingStartedSection() {
-  const root = useRef<HTMLElement>(null);
-  const meter = useRef<HTMLSpanElement>(null);
-  const [active, setActive] = useState(0);
   const [tab, setTab] = useState(0);
   const [client, setClient] = useState(0);
   const [feedback, setFeedback] = useState('');
@@ -68,33 +65,7 @@ export default function GettingStartedSection() {
     if (window.location.protocol === 'https:' || window.location.protocol === 'http:') {
       setUrl(new URL('/mcp', window.location.origin).href);
     }
-    const section = root.current!;
-    const cards = [...section.querySelectorAll<HTMLElement>('[data-start-step]')];
-    let frame = 0;
-    function update() {
-      frame = 0;
-      const viewport = window.innerHeight;
-      const { top, height } = section.getBoundingClientRect();
-      const remaining = document.documentElement.scrollHeight - viewport - window.scrollY;
-      const anchor = remaining <= 2 ? viewport : viewport * .55;
-      const progress = Math.min(1, Math.max(0, (viewport - top) / height));
-      if (meter.current) meter.current.style.transform = `scaleX(${progress})`;
-      if (top > anchor || top + height < 0) return;
-      const current = cards.findLastIndex(card => card.getBoundingClientRect().top <= anchor);
-      if (current >= 0) setActive(current);
-    }
-    function schedule() {
-      if (!frame) frame = requestAnimationFrame(update);
-    }
-    update();
-    window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer.current);
-      window.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-    };
+    return () => clearTimeout(timer.current);
   }, []);
 
   async function copy() {
@@ -115,33 +86,22 @@ export default function GettingStartedSection() {
   }
 
   return (
-    <section id="getting-started" ref={root} aria-labelledby="getting-started-title">
+    <section id="getting-started" aria-labelledby="getting-started-title">
       <h2 id="getting-started-title">Getting Started</h2>
-      <div className="gs-progress" aria-hidden="true"><span ref={meter} /></div>
       <div className="gs-grid">
         <div className="gs-steps">
-          <nav aria-label="Getting started steps" className="gs-pills">
-            {steps.map(({ title }, index) => <a key={title} href={`#getting-started-step-${index + 1}`}
-              aria-current={active === index ? 'step' : undefined} onClick={event => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                setActive(index);
-                const step = document.getElementById(`getting-started-step-${index + 1}`);
-                step?.focus({ preventScroll: true });
-                step?.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-              }}>{index + 1}. {title}</a>)}
-          </nav>
           {steps.map(({ title, body, links }, index) => (
-            <article key={title} id={`getting-started-step-${index + 1}`} data-start-step tabIndex={-1} className="gs-card">
-              <ScrollReveal>
+            <ScrollReveal key={title}>
+              <article id={`getting-started-step-${index + 1}`} className="gs-card">
+                <span className="gs-step-label">Step {index + 1}</span>
                 <h3>{title}</h3>
                 <p>{body}</p>
                 <div className="gs-links">{links.map(([href, label]) => <Link key={href} href={href}>{label} →</Link>)}</div>
-              </ScrollReveal>
-            </article>
+              </article>
+            </ScrollReveal>
           ))}
         </div>
-        <aside className="gs-dock gs-card" aria-label="MCP client setup">
+        <aside className="gs-card" aria-label="MCP client setup">
           <h3>MCP client setup</h3>
           <p>Streamable HTTP · Replace the placeholder with a private token from <Link href="/tokens">Tokens</Link>.</p>
           <div className="gs-tabs" role="tablist" aria-label="MCP clients">
@@ -180,16 +140,13 @@ export default function GettingStartedSection() {
         #getting-started h3 { font-size: 16px; line-height: 22px; font-weight: 600; margin: 0; }
         #getting-started p { color: var(--ink-muted); font-size: 14px; line-height: 20px; margin: 8px 0 12px; }
         #getting-started a { color: var(--ink); }
-        .gs-progress { height: 4px; margin-bottom: 20px; border-radius: 8px; overflow: hidden; background: var(--surface-high); }
-        .gs-progress span { display: block; height: 100%; background: var(--primary); transform-origin: left; transform: scaleX(0); }
-        .gs-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+        .gs-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
         .gs-card { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
         .gs-steps { display: grid; gap: 16px; min-width: 0; }
-        .gs-dock { position: sticky; top: 18px; }
-        .gs-pills, .gs-links, .gs-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
-        .gs-pills a, .gs-tabs button, .gs-toolbar button { border: 1px solid var(--border); background: var(--surface-low); color: var(--ink); border-radius: var(--radius-md); padding: 7px 10px; font-size: 13px; }
-        .gs-pills a { text-decoration: none; }
-        #getting-started .gs-pills [aria-current], .gs-tabs [aria-selected="true"] { background: var(--primary-soft); color: var(--on-primary-soft); border-color: var(--primary); }
+        .gs-step-label { display: block; margin-bottom: 4px; color: var(--ink-muted); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+        .gs-links, .gs-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+        .gs-tabs button, .gs-toolbar button { border: 1px solid var(--border); background: var(--surface-low); color: var(--ink); border-radius: var(--radius-md); padding: 7px 10px; font-size: 13px; }
+        .gs-tabs [aria-selected="true"] { background: var(--primary-soft); color: var(--on-primary-soft); border-color: var(--primary); }
         .gs-links { gap: 8px 14px; font-size: 13px; line-height: 18px; }
         .gs-client, .gs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 13px; }
         .gs-client select { width: auto; max-width: 100%; min-height: 36px; padding-block: 4px; }
@@ -197,7 +154,6 @@ export default function GettingStartedSection() {
         #gs-snippet pre { margin: 8px 0 0; padding: 12px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-lowest); color: var(--ink); font-size: 12px; }
         .gs-feedback { min-height: 1.5em; margin-top: 4px; color: var(--ink-muted); font-size: 12px; }
         @media (max-width: 1023px) { #getting-started { padding-inline: var(--space-6); } }
-        @media (max-width: 799px) { .gs-grid { grid-template-columns: minmax(0, 1fr); } .gs-dock { position: static; } }
         @media (max-width: 639px) { #getting-started { padding: 0 var(--space-4) var(--space-8); } }
       `}</style>
     </section>
