@@ -157,6 +157,22 @@ p.meta {
   font-weight: 400;
 }
 
+.filterFields select,
+.filterFields option {
+  background-color: var(--surface-high);
+  color: var(--ink);
+}
+
+:global(:root[data-theme="dark"]) .filterFields select,
+:global(:root[data-theme="dark"]) .filterFields option {
+  color-scheme: dark;
+}
+
+:global(:root[data-theme="light"]) .filterFields select,
+:global(:root[data-theme="light"]) .filterFields option {
+  color-scheme: light;
+}
+
 .search {
   position: relative;
   min-width: 0;

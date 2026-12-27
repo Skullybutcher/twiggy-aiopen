@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ChatAction } from './chat/PreviewApprovalCard';
 import { recordVoice, speakLive, transcribeVoice } from './liveVoiceAudio';
+import { spokenApproval } from './liveConfirmation';
 import styles from './LiveVoiceModal.module.css';
 
 const labels = {
@@ -83,7 +84,8 @@ export default function LiveVoiceModal({ onClose, onTurn, cards, busy }: Props) 
       const text = await transcribeVoice(audio, signal);
       if (signal.aborted) return;
       if (!text || text.length > 2000) throw new Error('I didn’t catch that. Try a shorter request.');
-      await respond(controller, text);
+      // The shared chat handler checks the active preview before submitting any action.
+      await respond(controller, text, spokenApproval(text));
     })().catch(cause => { if (!signal.aborted) fail(cause); });
     return () => {
       if (stop.current && active.current === controller) {

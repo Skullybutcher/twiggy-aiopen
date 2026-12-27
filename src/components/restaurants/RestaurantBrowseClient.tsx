@@ -7,8 +7,7 @@ import type { searchRestaurants } from '@/services/search';
 import { profileReadout, useRestaurantProfile } from './restaurantPresentation';
 import styles from './restaurants.module.css';
 
-type Results = Awaited<ReturnType<typeof searchRestaurants>>;
-const cuisines = ['Biryani', 'Chinese', 'Desserts', 'Healthy', 'North Indian', 'Seafood', 'South Indian', 'Street Food'];
+type Results = Awaited<ReturnType<typeof searchRestaurants>> & { availableCuisines: string[] };
 const emptyFilters = { q: '', cuisine: '', veg: false, maxPrice: '', minRating: '', maxEta: '', minSpice: '' };
 const numberFilters = [
   { key: 'maxPrice', label: 'Max price (₹)', min: 1 },
@@ -20,6 +19,7 @@ const quickFilters = [{ key: 'maxPrice', value: '300', label: 'Under ₹300' }, 
 
 export default function RestaurantBrowseClient() {
   const [filters, setFilters] = useState(emptyFilters);
+  const [cuisines, setCuisines] = useState<string[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [results, setResults] = useState<Results | null>(null);
   const [loading, setLoading] = useState(true);
@@ -55,6 +55,11 @@ export default function RestaurantBrowseClient() {
           : 'Restaurants are unavailable. Please try again.');
         const page: Results = await response.json();
         if (controller.signal.aborted) return;
+        setCuisines(page.availableCuisines);
+        if (filters.cuisine && !page.availableCuisines.includes(filters.cuisine)) {
+          update('cuisine', '');
+          return;
+        }
         setResults((previous) => {
           if (!cursor || !previous) return page;
           const existing = new Set(previous.restaurants.map(({ id }) => id));
