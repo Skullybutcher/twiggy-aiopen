@@ -153,7 +153,6 @@ export function Navbar({ email }: { email: string | null }) {
             </span>
           )}
           <div className={styles.controls}>
-            <ThemeToggle />
             {accountEmail ? (
               <div className={styles.account} ref={account}>
                 <button type="button" className={styles.avatar} ref={trigger} aria-label="Account"
@@ -166,6 +165,7 @@ export function Navbar({ email }: { email: string | null }) {
                     <span>{accountEmail}</span>
                   </div>
                   <Link href="/profile" onClick={() => setOpenPath(undefined)}>View Profile</Link>
+                  <ThemeToggle inAccount />
                   <button type="button" disabled={loggingOut} onClick={() => void logOut()}>
                     {loggingOut ? 'Logging out…' : 'Log out'}
                   </button>
@@ -173,7 +173,10 @@ export function Navbar({ email }: { email: string | null }) {
                 </div>
               </div>
             ) : (
-              <Link href="/login" className={styles.login}>Log in</Link>
+              <>
+                <ThemeToggle />
+                <Link href="/login" className={styles.login}>Log in</Link>
+              </>
             )}
           </div>
         </div>

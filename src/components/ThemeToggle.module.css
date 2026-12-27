@@ -16,6 +16,10 @@
   color: var(--ink);
 }
 
+.row {
+  gap: 10px;
+}
+
 .moon,
 :global(:root[data-theme="light"]) .sun {
   display: none;
