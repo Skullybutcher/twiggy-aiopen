@@ -1,6 +1,6 @@
 # Twiggy Genie architecture
 
-Next.js App Router serves the browser UI, REST routes, and the stateless Streamable HTTP MCP endpoint. Neon PostgreSQL stores application state, accessed through Drizzle over Neon HTTP. The nine MCP tools use typed input and output schemas and call shared services. Genie calls the same `/mcp` handler through an in-process bridge with a short-lived bearer token. The bridge and model carry tool arguments and results. The commerce services and domain rules make the safety decisions. [MCP tools](src/mcp/tools.ts) · [MCP bridge](src/agent/mcp-bridge.ts)
+Next.js App Router serves the browser UI, REST routes, and the stateless Streamable HTTP MCP endpoint. Neon PostgreSQL stores application state, accessed through Drizzle over Neon HTTP. The ten public MCP tools use typed input and output schemas and call shared services. Genie calls the same `/mcp` handler through an in-process bridge with a short-lived bearer token. The bridge and model carry tool arguments and results. The commerce services and domain rules make the safety decisions. [MCP tools](src/mcp/tools.ts) · [MCP bridge](src/agent/mcp-bridge.ts)
 
 ```mermaid
 flowchart LR
@@ -15,6 +15,20 @@ flowchart LR
     Services --> DB[(Neon PostgreSQL)]
     Chat --> DB
 ```
+
+## MCP contracts at verified baseline 79d57b9
+
+The ten public external tools are `get_profile`, `search_restaurants`, `get_menu`, `get_personalized_recommendations`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+
+The eight Genie LLM tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`, `cancel_order`, and `get_personalized_recommendations`. Only server code calls placement after the chat approval gate, supplying `user_confirmed: true`. [Allowlist and approval bridge](src/agent/mcp-bridge.ts)
+
+The installed handler supports modern revision `2026-07-28` and legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, and `2024-10-07`. Integration discovery exercises `2025-06-18` and `2026-07-28`. [Route](src/app/mcp/route.ts) · [Tests](tests/integration/mcp.test.ts)
+
+External `exclude_allergens` applies per call to search, menu, and recommendations. Successful `add_to_cart` calls union those exclusions into the cart and enforce them on subsequent cart actions, preview, and placement until clear or checkout.
+
+Phase 3a (`25277da`) rejects known injected addresses such as `221B Baker Street` and directive strings with `ADDRESS_BLOCKED` before creating a confirmation. Genie's explicit user-typed address check remains in its agent layer. The MCP rejection also applies to calls from the in-process bridge.
+
+Phase 3b (`79d57b9`) requires `user_confirmed: true` on external placement. Omission fails schema validation; false returns `CONFIRMATION_REQUIRED`. Both create zero orders. Placement still requires a valid confirmation and `high_value_ack: true` above ₹2,000. A consumed confirmation retried with the required flag returns the original order with `already_placed: true`. Add and preview descriptions require clients to quote `checkoutUrl` verbatim alongside “confirm and place order.” External clients remain responsible for a separate human approval turn. The flag asserts that consent. Genie's LLM has no placement tool. [Tool contracts](src/mcp/tools.ts)
 
 ## Central domain rules
 
@@ -45,6 +59,8 @@ Placement checks ownership, expiry, staleness, token spend limit, and applicable
 
 ## Genie approval and model routing
 
+Standalone vague hunger statements such as “I am hungry,” “hungry,” and “bhook lagi hai” receive one clarifying question before provider routing, with zero tool calls. Explicit recommendations and preference filters trigger discovery immediately. Irreversible placement always waits for explicit confirmation.
+
 The model sees eight tools. The server keeps `place_order` outside that set and calls it after the approval gate accepts an explicit confirmation. Database-backed `chat_sessions` store pending confirmations and tighten-only constraints across reloads and serverless cold starts. New safety constraints invalidate the pending preview.
 
 `user_taste_profile` stores one hidden summary per user with dish, restaurant, and cuisine rankings plus quantity-weighted average unit price. Successful placements and cancellations refresh it after the commerce commit. Recommendations read committed history when the summary is missing or stale, then check current catalogue, profile, and chat constraints. Chat projects verified tool matches into `uiCards` and sends card mutations through the cart API. [Taste profile](src/services/taste-profile.ts) · [Migration](src/db/migrations/0001_user_taste_profile.sql)
@@ -52,6 +68,18 @@ The model sees eight tools. The server keeps `place_order` outside that set and 
 An order above ₹2,000 requires a distinct second confirmation. The first acknowledgement sets the prompt flag through a compare-and-set update. Durable `requestId` deduplication replays a completed response and prevents a retry of the first acknowledgement from becoming the second. External MCP callers use the separate tool contract with a valid confirmation ID and, above ₹2,000, `high_value_ack: true`. [Approval rules](src/domain/approval.ts) · [Chat session service](src/services/chat-session.ts) · [Chat route](src/app/api/chat/route.ts)
 
 The router targets zero-cost operation. The default chain is `gemini-3.5-flash-lite`, `gemini-3.8-flash`, Groq `openai/gpt-oss-120b`, then the deterministic offline parser. The primary model retries once on rate limits or temporary unavailability. Failover preserves completed tool results, and subsequent steps resume from the last successful provider and model. Chat metadata includes the selected model and sanitized fallback reasons. The offline evaluation clears both provider keys. [Model router](src/agent/llm-router.ts) · [Evaluation runner](scripts/eval.ts)
+
+## Shared-link group ordering
+
+The active Neon-backed `group_sessions` flow creates a 30-minute invite for the host's cart and restaurant. Guests use the link without an account and can only add quantities. Every addition enforces the host's saved guardrails and active cart constraints. Guest additions increment the cart version and invalidate old previews. Checkout closes links in the same transaction as order creation. Identical dishes combine quantities and show the latest guest's self-reported name. The host controls removal and checkout. [Group API](src/app/api/group/route.ts) · [Guest additions](src/app/api/group/%5Btoken%5D/items/route.ts) · [Group tests](tests/integration/group-cart.test.ts)
+
+## Eval provisioning and cleanup
+
+`POST /api/eval/token` creates a fresh non-loginable `is_eval` user without requiring a session cookie. Legacy four-field requests (`diet`, `allergens`, `city`, `budget`) return `{ token }`. Expanded requests using `budgetCap` or `name` return `{ token, userId, email, profile }`; profile contains city, diet, allergens, and budgetCap. Bangalore normalizes to Bengaluru. Eval bearer tokens expire after 90 days. Expiry leaves the account in Neon. The CLI tracks its own users, cleans them in `finally`, and verifies zero leftover rows. Standalone provisioning needs explicit cleanup. Remote evals verify that the cleanup DB matches the deployment. [Endpoint](src/app/api/eval/token/route.ts) · [Tokens](src/services/tokens.ts) · [Runner](scripts/eval.ts)
+
+## Live Voice Mode
+
+Authenticated routes forward recordings to Groq Whisper (`whisper-large-v3-turbo`) and spoken reply text to Groq Orpheus (`canopylabs/orpheus-v1-english`), with browser speech synthesis fallback. Audio and reply text pass through the app to Groq. Foreign Origin requests receive 403 before session auth can return 401. Live Mode stops microphone capture during playback to prevent echo, then resumes listening. An active preview and explicit multi-word approval such as “confirm order” are required; the chat voice check rejects bare “confirm.” Orders above ₹2,000 retain a second acknowledgement. [Overlay](src/components/LiveVoiceModal.tsx) · [Chat client](src/components/chat/GenieChatClient.tsx) · [STT](src/app/api/voice/stt/route.ts) · [TTS](src/app/api/voice/tts/route.ts)
 
 ## Trade-offs and production next steps
 
@@ -81,7 +109,7 @@ All tables and constraints below follow [the Drizzle schema](src/db/schema.ts). 
 | order_items | UUID key; cascading order_id; dish ID, name, unit price and quantity snapshots |
 | order_events | UUID key; cascading order_id; status and event time |
 | audit_log | UUID key; user/token identifiers are plain columns; tool, outcome, reason and duration |
-| group_sessions | UUID key; cart and host references; unique share_token_hash; reserved schema for group orders |
+| group_sessions | UUID key; cart and host references; unique share_token_hash; active 30-minute add-only invites with expiry and closure timestamps |
 | chat_sessions | UUID key; cascading user_id; persisted constraints, pending approval state and timestamps |
 | chat_messages | UUID key; cascading session_id; user/assistant role check; content and bounded trace JSON |
 

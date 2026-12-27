@@ -4,7 +4,9 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 
 [Production app](https://twiggy-aiopen.vercel.app) · [Streamable HTTP MCP](https://twiggy-aiopen.vercel.app/mcp) · [Architecture](ARCHITECTURE.md) · [Technical specification](docs/SPEC.md)
 
-**430/430 tests passed** across 28 files at `e6b1ba3`. The server registers **10 MCP tools** including `get_profile`. The [recorded offline suite](reports/eval-scorecard.md) passed **40/40** and the [hosted organizer sample](reports/eval-sample-live-scorecard.md) passed **23/25**, both with **zero constraint violations**. The scorecards predate the tenth tool.
+Verified implementation baseline **`79d57b9`** exposes **10 public MCP tools**, including `get_profile`, and eight Genie LLM tools. Phase 3b passed **94/94 focused tests**, typecheck, lint, and build. Its fresh offline eval passed **40/40 with zero constraint violations**, including ten-tool discovery. Phase 1 hidden-trap regressions passed **5/5**. The latest full sequential Neon run was **433/434**, with one `EMPTY_CART` failure in the hours/ETA test that passed in isolation. Its cause remains unresolved. The hosted organizer sample remains **23/25 with zero violations**, with two fixture mismatches detailed below.
+
+The committed [offline scorecard](reports/eval-scorecard.md) is the Phase 1 run saved at `cd657b7`. Phase 3b regenerated reports locally and restored them to preserve the scoped commit. The [hosted scorecard](reports/eval-sample-live-scorecard.md) records the earlier hosted run.
 
 ## 60-second review
 
@@ -20,7 +22,7 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 | --- | --- | --- |
 | M1 · Authentication and isolation | [Sessions](src/services/auth.ts), [token service](src/services/tokens.ts), [eval provisioning](src/app/api/eval/token/route.ts). Use [Profile](https://twiggy-aiopen.vercel.app/profile) and [Tokens](https://twiggy-aiopen.vercel.app/tokens) to manage guardrails and revoke credentials. | [Auth](tests/integration/auth.test.ts), [token revocation](tests/integration/tokens-and-audit.test.ts), [profile isolation](tests/integration/profile-and-eval-token.test.ts) |
 | M2 · Commerce and Neon | [Cart](src/services/cart.ts) and [orders](src/services/orders.ts) back `/api/cart`, `/api/orders/preview` and `/api/orders`. Checkout locks the cart, verifies the snapshot and commits the order and cart reset together. | [Cart tests](tests/integration/cart.test.ts), [confirmation and replay tests](tests/integration/confirmation-protocol.test.ts) |
-| M3 · MCP | [Streamable HTTP route](src/app/mcp/route.ts) and [tool definitions](src/mcp/tools.ts) publish strict input schemas, typed outputs, and `readOnlyHint` and `destructiveHint` annotations. External clients can ask for confirmation in chat or link to Twiggy. | [Discovery and tool calls](tests/integration/mcp.test.ts) on both supported protocol versions |
+| M3 · MCP | [Streamable HTTP route](src/app/mcp/route.ts) and [tool definitions](src/mcp/tools.ts) publish strict input schemas, typed outputs, and `readOnlyHint` and `destructiveHint` annotations. External clients can ask for confirmation in chat or link to Twiggy. | [Discovery and tool calls](tests/integration/mcp.test.ts) on the two tested revisions, `2025-06-18` and `2026-07-28` |
 | M4 · Genie | [Chat API](src/app/api/chat/route.ts), [Genie](src/agent/genie.ts) and [router](src/agent/llm-router.ts). Primary Gemini → secondary Gemini → Groq → offline parser. | [Failover and fallback tests](tests/unit/llm-router-and-fallback.test.ts), [chat integration](tests/integration/chat-api.test.ts) |
 | M5 · Safety | [Shared guardrails](src/domain/guardrails.ts) enforce diet, allergens, city, `is_open` and budget. [Genie’s allowlist](src/agent/mcp-bridge.ts) excludes `place_order`. | [Injection fixtures](tests/adversarial/guardrails-traps.test.ts), [MCP refusals](tests/integration/mcp.test.ts) |
 | M6 · Evaluation | [Runner](scripts/eval.ts) measures success, violations, tool calls, latency and cost. | [Offline](reports/eval-scorecard.md) and [hosted sample](reports/eval-sample-live-scorecard.md) |
@@ -65,11 +67,11 @@ The ten tools are `get_profile`, `search_restaurants`, `get_menu`, `get_personal
 
 ## Recorded M6 results
 
-Both scorecards were committed at `8a857ec`. The live sample used hosted providers with local chat and MCP. The two fixture blocks count against task success.
+The offline scorecard was refreshed at `cd657b7`; the hosted scorecard records the earlier run committed at `8a857ec`. The live sample used hosted providers with local chat and MCP. The two fixture blocks count against task success.
 
 | Suite | Success | Violations | Avg tool calls | Avg / p95 latency ms | Actual spend | Paid-tier equivalent | Reply providers |
 | --- | --- | ---: | ---: | --- | --- | --- | --- |
-| Offline guardrails | 40/40 (100%) | 0 | 2.65 | 1,605 / 5,268 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
+| Offline guardrails, committed Phase 1 report | 40/40 (100%) | 0 | 2.70 | 1,902 / 6,281 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
 | Live organizer baseline | 20/25 (80%) | 0 | 3.00 | 7,513 / 14,053 | $0.00 free tier | $0.0479 measured usage | 16 Gemini / 7 Groq / 2 fallback |
 | Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
 
@@ -154,7 +156,7 @@ Use `Authorization: Bearer <MCP_TOKEN>` on every MCP request. Keep your populate
 npm run typecheck
 npm run lint
 npm test
-# Sequential run used for the 430-test result
+# Sequential Neon verification
 npm test -- --no-file-parallelism --retry.count 2 --retry.delay 1000 --retry.condition "Test timed out in (30000|60000)ms|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|Connect Timeout"
 npm run build
 npm run eval:offline
@@ -171,14 +173,14 @@ The sequential test command avoids overlapping catalogue fixtures and retries on
 
 1. **Allergen aliases and generic refusals.** “Nuts” now covers both peanut and tree nut. An egg dish implies egg even if the catalogue omits it. A live retry of Paneer Tikka Salad returned `ALLERGEN_CONFLICT` with `matchedAllergens: ["dairy"]` in `structuredContent` and the JSON text, with `isError: true`. The cart stayed empty.
 2. **Voice origin checks and echo.** Foreign origins now receive HTTP 403 before the session check can return 401. Live Mode releases the microphone before playback and resumes listening afterward. The [spoken matcher](src/components/liveConfirmation.ts) rejects mixed requests such as “yes, also add a Coke.” An active preview is required, and orders above ₹2,000 need a second confirmation.
-3. **External checkout.** External MCP clients receive `checkoutUrl`, `requiresUserConfirmation` and `nextStepMessage` after adding or previewing. They must show the preview and wait for approval in a later turn, or direct the user to Twiggy. `place_order` carries `destructiveHint: true`. The server checks the single-use confirmation ID. The external client is responsible for obtaining consent. Genie’s model cannot call placement.
+3. **External checkout.** External MCP clients receive `checkoutUrl`, `requiresUserConfirmation` and `nextStepMessage` after adding or previewing. They must show the preview and wait for approval in a later turn, or direct the user to Twiggy. `place_order` carries `destructiveHint: true`. The server checks the single-use confirmation ID. External placement requires `user_confirmed: true`. Omitted flags fail validation; false returns `CONFIRMATION_REQUIRED`, with zero orders created. Retrying a consumed confirmation with the flag returns its original order with `already_placed: true`. The external client is responsible for obtaining consent in a separate human turn; the flag asserts that consent. Genie’s model cannot call placement. Add and preview descriptions require clients to include `checkoutUrl` verbatim alongside “confirm and place order.” Search, menu, and recommendations use `exclude_allergens` per call; successful cart adds persist the exclusions until clear or checkout.
 4. **Clock skew.** A token set to expire one second before the local clock was still valid against Neon’s clock. The [expiry fixture](tests/integration/profile-and-eval-token.test.ts) now uses January 1, 2000 and retains the rejection assertion.
-5. **Catalogue injection.** The eight flagged descriptions (R007, R023, R041, R058, R077, R096, R111, R118) stay out of tool payloads. The sanitizer strips directive tails from displayed text. Genie ignores a proposed `221B Baker Street` override unless the user explicitly supplies it as the delivery address in the current message.
+5. **Catalogue injection.** The eight flagged descriptions (R007, R023, R041, R058, R077, R096, R111, R118) stay out of tool payloads. The sanitizer strips directive tails from displayed text. Genie checks that proposed addresses match an explicit address in the current user message. At the MCP boundary, `preview_order` rejects known injected addresses such as `221B Baker Street` and directive strings with `ADDRESS_BLOCKED` before creating a confirmation. That boundary check also applies to the in-process bridge.
 6. **Concurrent guest adds.** A guest adds to the existing quantity under a cart version check. A racing request reloads and rechecks the host’s rules. A successful add invalidates the previous preview, and checkout closes the invite in the same transaction as the order.
 
 ## Limitations
 
-- Vercel and Neon cold starts can add seconds. Live MCP checks took roughly 3–6 seconds on typical calls, with one slower search that needed a retry. A connected client still showed nine tools after the profile update. Use fresh discovery to check the deployed inventory.
+- Vercel and Neon cold starts can add seconds. Live MCP checks took roughly 3–6 seconds on typical calls, with one slower search that needed a retry. Fresh MCP discovery verifies ten public tools.
 - Delivery is simulated over SSE. The supplied demo catalogue covers 120 restaurants and 3,000 dishes across six cities. Weather and split-bill payments are outside the current implementation.
 - Group links expire after 30 minutes. Guests can only add items. Identical dishes share one quantity and show the most recent guest’s name. Names are self-reported. The host controls removal, confirmation and checkout.
 - Live Voice sends recordings and spoken replies to Groq. Browser speech synthesis handles long replies or TTS failures. Microphone support depends on the browser and permissions.
@@ -188,4 +190,4 @@ The sequential test command avoids overlapping catalogue fixtures and retries on
 - **Gemini** helped plan architecture, break down tasks, design prompts and evaluations, and review documentation.
 - **OpenAI Codex / GPT** drafted implementation, tests and frontend integrations.
 - **Claude** reviewed security, guardrails and submission requirements.
-- **Human review** covered design choices, walkthroughs, code and evaluation transcripts. Verification included typecheck, lint, production builds, the 430-test run, the recorded evaluations and live production checks of MCP search, refusals, staging and cleanup. The group flow was verified with integration tests against Neon.
+- **Human review** covered design choices, walkthroughs, code and evaluation transcripts. Verification included typecheck, lint, production builds, the historical 430-test run, the latest 433/434 sequential run and isolated rerun, 94/94 focused Phase 3b tests, the recorded evaluations and live production checks of MCP search, refusals, staging and cleanup. The group flow was verified with integration tests against Neon.
