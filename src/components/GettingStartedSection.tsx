@@ -7,6 +7,45 @@ import ScrollReveal from './ScrollReveal';
 const tabs = ['Claude Desktop / Claude Code', 'Cursor / Windsurf', 'VS Code / OpenCode', 'cURL'];
 const token = 'Bearer <YOUR_TWIGGY_TOKEN>';
 
+const replaceToken = <>Replace <code>&lt;YOUR_TWIGGY_TOKEN&gt;</code> with a token from <Link href="/tokens">/tokens</Link>.</>;
+const setupSteps = {
+  'Claude Desktop': [
+    <>Open <code>Settings → Developer → Edit Config</code>. macOS: <code>~/Library/Application Support/Claude/claude_desktop_config.json</code>. Windows: <code>{'%APPDATA%\\Claude\\claude_desktop_config.json'}</code>.</>,
+    <>Merge the <code>twiggy</code> entry into <code>mcpServers</code>. {replaceToken}</>,
+    <>Fully quit and reopen Claude Desktop, then ask it to search Twiggy menus.</>,
+  ],
+  'Claude Code': [
+    <>{replaceToken}</>,
+    <>Run the command in a terminal to register the <code>twiggy</code> Streamable HTTP server.</>,
+    <>Verify with <code>claude mcp list</code>, then start <code>claude</code> and ask it to browse Twiggy.</>,
+  ],
+  Cursor: [
+    <>Open <code>.cursor/mcp.json</code> in your project or <code>~/.cursor/mcp.json</code> via <code>Settings → MCP</code>.</>,
+    <>Merge the entry into <code>mcpServers</code>. {replaceToken}</>,
+    <>Save and refresh <code>twiggy</code> in Cursor’s MCP settings.</>,
+  ],
+  Windsurf: [
+    <>Open <code>~/.codeium/windsurf/mcp_config.json</code> or choose <code>Settings → Cascade → MCP Servers → View raw config</code>.</>,
+    <>Merge the entry into <code>mcpServers</code>. {replaceToken}</>,
+    <>Save and click <code>Refresh</code> in Cascade’s MCP panel.</>,
+  ],
+  'VS Code': [
+    <>Open <code>.vscode/mcp.json</code> or run <code>MCP: Open User Configuration</code> from the Command Palette.</>,
+    <>Merge the entry into <code>servers</code>. {replaceToken}</>,
+    <>Save, then use <code>MCP: List Servers → twiggy → Start</code> and open Copilot Chat in Agent mode.</>,
+  ],
+  OpenCode: [
+    <>Open <code>opencode.json</code> in your project or <code>~/.config/opencode/opencode.json</code> for user-wide setup.</>,
+    <>Merge the entry into <code>mcp.servers</code> in OpenCode v2. {replaceToken}</>,
+    <>Restart OpenCode, then ask it to search Twiggy restaurants or check your cart.</>,
+  ],
+  cURL: [
+    <>{replaceToken}</>,
+    <>Run the <code>curl</code> command in a Bash-compatible terminal to initialize the Streamable HTTP connection.</>,
+    <>Check the negotiated protocol, then send <code>notifications/initialized</code> and <code>tools/list</code> with the same authorization header.</>,
+  ],
+};
+
 function clientGroups(url: string) {
   const headers = { Authorization: token };
   const json = (config: object) => JSON.stringify(config, null, 2);
@@ -26,7 +65,7 @@ function clientGroups(url: string) {
     ],
     [
       { name: 'VS Code', location: '.vscode/mcp.json', text: json({ servers: { twiggy: { type: 'http', url, headers } } }) },
-      { name: 'OpenCode', location: 'Terminal', text: `opencode mcp add twiggy --url "${url}" --header "Authorization=${token}"` },
+      { name: 'OpenCode', location: 'opencode.json', text: json({ mcp: { servers: { twiggy: { type: 'remote', url, oauth: false, headers } } } }) },
     ],
     [
       { name: 'cURL', location: 'Terminal · Initialize connection', text: [
@@ -40,7 +79,7 @@ function clientGroups(url: string) {
         })}'`,
       ].join(' \\' + '\n') },
     ],
-  ];
+  ] as const;
 }
 
 const steps = [
@@ -103,7 +142,7 @@ export default function GettingStartedSection() {
         </div>
         <aside className="gs-card" aria-label="MCP client setup">
           <h3>MCP client setup</h3>
-          <p>Streamable HTTP · Replace the placeholder with a private token from <Link href="/tokens">Tokens</Link>.</p>
+          <p>Streamable HTTP</p>
           <div className="gs-tabs" role="tablist" aria-label="MCP clients">
             {tabs.map((label, index) => (
               <button type="button" key={label} role="tab" id={`gs-tab-${index}`} aria-selected={tab === index}
@@ -125,6 +164,9 @@ export default function GettingStartedSection() {
                 {group.map(({ name }, index) => <option key={name} value={index}>{name}</option>)}
               </select>
             </label>}
+            <ol className="gs-instructions" aria-label={`${snippet.name} setup steps`}>
+              {setupSteps[snippet.name].map((instruction, index) => <li key={index}>{instruction}</li>)}
+            </ol>
             <div className="gs-toolbar">
               <span>{snippet.location}</span>
               <button type="button" onClick={() => void copy()}>Copy</button>
@@ -150,6 +192,9 @@ export default function GettingStartedSection() {
         .gs-links { gap: 8px 14px; font-size: 13px; line-height: 18px; }
         .gs-client, .gs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 13px; }
         .gs-client select { width: auto; max-width: 100%; min-height: 36px; padding-block: 4px; }
+        .gs-instructions { margin: 14px 0 0; padding: 10px 12px 10px 32px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-low); color: var(--ink-muted); font-size: 13px; line-height: 19px; }
+        .gs-instructions li + li { margin-top: 4px; }
+        .gs-instructions code { color: var(--ink); overflow-wrap: anywhere; }
         .gs-toolbar span { overflow-wrap: anywhere; color: var(--ink-muted); }
         #gs-snippet pre { margin: 8px 0 0; padding: 12px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-lowest); color: var(--ink); font-size: 12px; }
         .gs-feedback { min-height: 1.5em; margin-top: 4px; color: var(--ink-muted); font-size: 12px; }
