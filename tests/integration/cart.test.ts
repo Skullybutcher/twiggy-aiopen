@@ -98,7 +98,7 @@ describe('guarded cart with Neon', () => {
     expect(removed).toMatchObject({ version: second.version + 1, restaurant: null, budgetCap: null, items: [], total: 0 });
   }, 60000);
 
-  it('maps safety refusals to 422 without changing cart state or version', async () => {
+  it('maps safety refusals to 422 and persists only newly supplied exclusions', async () => {
     const before = await viewCart(a.user.id, now);
     for (const [dishId, reasonCode, extra] of [
       [closedDish.id, 'RESTAURANT_CLOSED', {}], [peanut.id, 'ALLERGEN_CONFLICT', {}],
@@ -112,7 +112,8 @@ describe('guarded cart with Neon', () => {
       const response = await POST(request('POST', { dishId: safe.id, quantity: 1 }));
       expect(response.status).toBe(422); expect(await response.json()).toMatchObject({ error: { reasonCode: 'DIET_CONFLICT' } });
     } finally { await getDb().update(profiles).set({ diet: 'veg' }).where(eq(profiles.userId, a.user.id)); }
-    expect(await viewCart(a.user.id, now)).toEqual(before);
+    expect(await viewCart(a.user.id, now)).toEqual({ ...before, excludedAllergens: ['gluten'], version: before.version + 1 });
+    await clearCart(a.user.id);
   }, 60000);
 
   it('enforces budget shortfalls and keeps the existing cap on ordinary adds', async () => {
@@ -212,7 +213,15 @@ describe('guarded cart with Neon', () => {
       expect(safeAllergen).toBeDefined();
       await expect(setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: [safeAllergen] }, now))
         .rejects.toMatchObject({ reasonCode: 'ALLERGEN_CONFLICT' });
-      expect(await viewCart(a.user.id, now)).toEqual(first);
+      const refused = await viewCart(a.user.id, now);
+      expect(refused).toMatchObject({
+        items: first.items, restaurant: first.restaurant, total: first.total,
+        budgetCap: first.budgetCap, maxEtaMinutes: 30,
+        excludedAllergens: ['peanut', safeAllergen], version: first.version + 1,
+      });
+      expect(refused.warnings).toContain(`${first.items[0].name}: This dish contains an allergen you need to avoid.`);
+      await clearCart(a.user.id);
+      await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['peanut'], maxEtaMinutes: 30 }, now);
       await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, extraAllergens: ['shellfish'], maxEtaMinutes: 25 }, now);
       await setCartItem(a.user.id, { dishId: safe.id, quantity: 1, maxEtaMinutes: 45 }, now);
       const [stored] = await getDb().select().from(carts).where(eq(carts.userId, a.user.id));

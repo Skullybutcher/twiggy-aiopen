@@ -207,7 +207,15 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
     const restaurantId = replacing ? target.restaurant.id : currentRestaurantId;
     const { decisions } = checkCartItems(profile, target.restaurant, restaurantId, lines, limits);
     const blocked = decisions.find(({ result }) => !result.allowed)?.result;
-    if (blocked && !blocked.allowed) throw new GuardrailError(blocked);
+    if (blocked && !blocked.allowed) {
+      const excludedAllergens = normalizeAllergens([...currentLimits.excludedAllergens, ...(parsed.extraAllergens ?? [])]);
+      if (excludedAllergens.length !== currentLimits.excludedAllergens.length) {
+        const saved = await getDb().execute(updateCartStatement(userId, state, currentRestaurantId,
+          { ...currentLimits, excludedAllergens }));
+        if (!saved.rows.length) continue;
+      }
+      throw new GuardrailError(blocked);
+    }
     const mutation = updateCartStatement(userId, state, target.restaurant.id, limits);
     // One parameterized SQL statement is atomic over Neon HTTP. Only the successful
     // version update can change items; losing requests reload and recheck guardrails.

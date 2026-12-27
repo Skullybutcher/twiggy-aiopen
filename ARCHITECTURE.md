@@ -24,7 +24,7 @@ The eight Genie LLM tools are `search_restaurants`, `get_menu`, `add_to_cart`, `
 
 The installed handler supports modern revision `2026-07-28` and legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, and `2024-10-07`. Integration discovery exercises `2025-06-18` and `2026-07-28`. [Route](src/app/mcp/route.ts) · [Tests](tests/integration/mcp.test.ts)
 
-External `exclude_allergens` applies per call to search, menu, and recommendations. Successful `add_to_cart` calls union those exclusions into the cart and enforce them on subsequent cart actions, preview, and placement until clear or checkout.
+External `exclude_allergens` applies per call to search, menu, and recommendations. Accepted and guardrail-refused `add_to_cart` calls union supplied exclusions into the cart and enforce them on subsequent cart actions, preview, and placement until clear or checkout.
 
 Phase 3a (`25277da`) rejects known injected addresses such as `221B Baker Street` and directive strings with `ADDRESS_BLOCKED` before creating a confirmation. Genie's explicit user-typed address check remains in its agent layer. The MCP rejection also applies to calls from the in-process bridge.
 

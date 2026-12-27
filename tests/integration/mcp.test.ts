@@ -475,6 +475,28 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(await orderCount(owner)).toBe(1);
   }, timeout);
 
+  it('persists exclusions from refused adds on an empty cart until explicit clear', async () => {
+    const owner = await provision('veg');
+    const dairy = await getDb().select({ dish: dishes }).from(dishes)
+      .innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+    const choices = dairy.map(row => row.dish).filter(dish => dish.vegType === 'veg' && dish.allergens.includes('dairy') && !dish.allergens.includes('peanut'));
+    expect(choices.length).toBeGreaterThanOrEqual(2);
+    for (const [index, dish] of choices.slice(0, 2).entries()) {
+      const error = await refusal(owner.token, 'add_to_cart', {
+        dish_id: dish.id, quantity: 1, ...(index === 0 ? { exclude_allergens: ['dairy'] } : {}),
+      }, 'ALLERGEN_CONFLICT');
+      expect(error.matchedAllergens).toEqual(['dairy']);
+      expect(await success(owner.token, 'view_cart')).toMatchObject({
+        items: [], total: 0, restaurant: null, budgetCap: null, excluded_allergens: ['dairy'],
+      });
+      const [stored] = await getDb().select().from(carts).where(eq(carts.userId, owner.userId));
+      expect(stored.restaurantId).toBeNull();
+    }
+    expect(await orderCount(owner)).toBe(0);
+    expect(await setQuantity(owner.token, 0)).toMatchObject({ excluded_allergens: [], items: [] });
+  }, timeout);
+
   it('blocks injected MCP addresses before creating confirmations and permits ordinary addresses', async () => {
     const owner = await provision('veg');
     await setQuantity(owner.token, 1);
