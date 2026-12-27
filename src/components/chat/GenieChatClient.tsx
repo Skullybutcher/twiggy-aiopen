@@ -20,6 +20,8 @@ import ToolTraceList from './ToolTraceList';
 import type { ChatTrace } from './ToolTraceList';
 import styles from './chat.module.css';
 import { useChatVoice } from './useChatVoice';
+import LiveVoiceModal from '../LiveVoiceModal';
+import liveStyles from '../LiveVoiceModal.module.css';
 
 type Provider = 'gemini' | 'groq' | 'fallback';
 type Busy = 'starting' | 'turn' | 'cart';
@@ -49,8 +51,8 @@ interface ChatHydration {
   cart: CartSnapshot;
   messages: SavedMessage[];
 }
-type Turn = { sessionId: string; requestId: string; message: string } |
-  { sessionId: string; requestId: string; action: ChatAction };
+type Turn = { sessionId: string; requestId: string; voiceMode?: boolean; voiceConfirmationId?: string } &
+  ({ message: string } | { action: ChatAction });
 type EventPayloads = {
   status: { phase: 'thinking' };
   session: Session;
@@ -176,6 +178,7 @@ export default function GenieChatClient() {
   }, [session?.sessionId]);
   const [draft, setDraft] = useState('');
   const voice = useChatVoice(setDraft);
+  const [liveMode, setLiveMode] = useState(false);
   const [busy, setBusy] = useState<Busy | null>('starting');
   const [error, setError] = useState('');
   const [dishError, setDishError] = useState<{ dishId: string; message: string } | null>(null);
@@ -216,7 +219,7 @@ export default function GenieChatClient() {
     work.current = controller;
     setError('');
     setBusy(kind);
-    void task(controller.signal).catch((cause: unknown) => {
+    return task(controller.signal).catch((cause: unknown) => {
       if (!controller.signal.aborted) {
         setError(cause instanceof Error ? cause.message : 'Something went wrong. Please try again.');
       }
@@ -246,6 +249,7 @@ export default function GenieChatClient() {
     const label = 'message' in turn ? turn.message : actionText[turn.action];
     let streamError: string | undefined;
     let replyText = '';
+    let spokenReply = '';
     setRetry(null);
     setStreamKey(assistantKey);
     pinned.current = true;
@@ -285,6 +289,14 @@ export default function GenieChatClient() {
             updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.delta }));
             break;
           case 'done':
+            if (turn.voiceMode && event.data.approvalGate) {
+              const preview = event.data.approvalGate;
+              const items = preview.items.map(item => `${item.quantity} ${item.name}`).join(', ');
+              spokenReply = `${items} from ${preview.restaurant.name}, total ₹${preview.total}. Review the preview and say confirm order or tap Confirm.`;
+            } else if (turn.voiceMode && event.data.orderTracker) {
+              const order = event.data.orderTracker;
+              spokenReply = `Your order from ${order.restaurantName} is ${order.status.replaceAll('_', ' ').toLowerCase()}. Total ₹${order.total}.`;
+            }
             if (event.data.cartSummary) setCart(event.data.cartSummary);
             updateAssistant((entry) => ({
               ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
@@ -295,8 +307,9 @@ export default function GenieChatClient() {
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
       });
-      if (!streamError && !signal.aborted) voice.speak(replyText);
-      return !streamError;
+      if (streamError || signal.aborted) return false;
+      if (!turn.voiceMode) voice.speak(replyText);
+      return spokenReply || replyText;
     } catch (cause) {
       if (signal.aborted) return false;
       setRetry(turn);
@@ -306,20 +319,25 @@ export default function GenieChatClient() {
     }
   }
 
-  function submitMessage(text: string) {
-    const message = text.trim();
-    if (!message || !session || work.current) return;
-    setDraft('');
-    setDishError(null);
-    const turn = { sessionId: session.sessionId, message, requestId: crypto.randomUUID() };
-    startWork('turn', async (signal) => { await send(turn, signal); });
+  async function submitTurn(turn: Turn) {
+    let answer = '';
+    await startWork('turn', async signal => { answer = await send(turn, signal) || ''; });
+    return answer;
   }
 
-  function submitAction(action: ChatAction) {
+  function submitMessage(text: string, voiceMode = false) {
+    const message = text.trim();
+    if (!message || !session || work.current) return;
+    if (!voiceMode) setDraft('');
+    setDishError(null);
+    return submitTurn({ sessionId: session.sessionId, message, requestId: crypto.randomUUID(), voiceMode });
+  }
+
+  function submitAction(action: ChatAction, voiceMode = false) {
     if (!session?.pendingConfirmation || work.current) return;
     setDishError(null);
-    const turn = { sessionId: session.sessionId, action, requestId: crypto.randomUUID() };
-    startWork('turn', async (signal) => { await send(turn, signal); });
+    return submitTurn({ sessionId: session.sessionId, action, requestId: crypto.randomUUID(), voiceMode,
+      voiceConfirmationId: voiceMode ? session.pendingConfirmation.confirmationId : undefined });
   }
 
   function updateCart(dishId?: string, quantity?: number, dish?: DishCard) {
@@ -379,7 +397,19 @@ export default function GenieChatClient() {
   const micLabel = voice.listening ? 'Stop voice input' : 'Start voice input';
   const locked = busy !== null || !session || voice.listening;
   const pending = session?.pendingConfirmation ?? null;
-  const inlinePreview = pending && messages.some(({ preview }) => preview?.confirmation_id === pending.confirmationId);
+  const activePreview = pending && messages.findLast(({ preview }) => preview?.confirmation_id === pending.confirmationId)?.preview;
+  const inlinePreview = !!activePreview;
+  const latestReply = messages.findLast(({ role, provider }) => role === 'assistant' && provider);
+  async function liveTurn(text: string, action?: ChatAction) {
+    if (activePreview && pending) {
+      const phrase = text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/[,\s]+/g, ' ');
+      if (/^(?:confirm|confirm order|place order|place it|yes confirm|haan order kar do)$/.test(phrase)) {
+        action = pending.highValuePrompted ? 'confirm_high_value' : 'confirm';
+      } else if (/^(?:cancel|no|nahi)$/.test(phrase)) action = 'reject';
+      if (action) return await submitAction(action, true) ?? '';
+    }
+    return await submitMessage(text, true) ?? '';
+  }
   const previewActions = { busy: locked, onAction: submitAction, onPreview: () => submitMessage('Preview my order') };
   const cartProps = {
     cart, constraints: session ?? emptyConstraints, busy: locked,
@@ -488,6 +518,13 @@ export default function GenieChatClient() {
               <button type="submit" className={styles.primaryButton} disabled={locked || !draft.trim()}>Send</button>
             </div>
             <div className={styles.voiceRow}>
+              <button type="button" className={liveStyles.trigger} disabled={locked} aria-haspopup="dialog"
+                onClick={() => setLiveMode(true)}>
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M2 8v4M6 5v10M10 2v16M14 6v8M18 8v4" />
+                </svg>
+                Live
+              </button>
               <p className={styles.composerHint} role="status">{voice.listening ? 'Listening…' : busy === 'cart' ? 'Updating cart…' :
                 busy === 'turn' ? 'Genie is working…' : voice.error || 'Enter to send · Shift + Enter for a new line'}</p>
               {voice.canSpeak && <button type="button" aria-pressed={voice.voiceReply} onClick={voice.toggleReply}>
@@ -504,6 +541,14 @@ export default function GenieChatClient() {
         <form method="dialog" className={styles.dialogClose}><button type="submit" className={styles.secondaryButton}>Close cart</button></form>
         <LiveCartPanel {...cartProps} />
       </dialog>
+      {liveMode && <LiveVoiceModal onClose={() => setLiveMode(false)} onTurn={liveTurn} busy={locked}
+        cards={(onAction, disabled) => <>
+          {activePreview && <PreviewApprovalCard preview={activePreview} pending={pending} busy={disabled}
+            onAction={onAction} onPreview={() => submitMessage('Preview my order')} />}
+          {latestReply?.uiCards?.length && <DishCards cards={latestReply.uiCards} cart={cart} disabled={disabled}
+            error={dishError} onQuantity={(dish, quantity) => updateCart(dish.dishId, quantity, dish)} />}
+          {latestReply?.orderTracker && <LiveOrderTracker key={latestReply.orderTracker.orderId} initial={latestReply.orderTracker} />}
+        </>} />}
     </section>
   );
 }

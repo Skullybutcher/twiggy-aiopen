@@ -36,6 +36,8 @@ const turnInput = z.strictObject({
   message: z.string().trim().min(1).max(2000).optional(),
   action: z.enum(['confirm', 'confirm_high_value', 'reject']).optional(),
   stream: z.boolean().optional(),
+  voiceMode: z.boolean().default(false),
+  voiceConfirmationId: z.uuid().optional(),
 }).refine(({ message, action }) => Boolean(message || action));
 type TurnInput = z.infer<typeof turnInput>;
 
@@ -304,7 +306,10 @@ async function runClaimedTurn(
     };
     const attemptedApproval = approval.explicitConfirmButton || approval.highValueConfirmButton ||
       classifyApprovalIntent(approval.userText) === 'approve';
-    if (session.highValuePrompted && attemptedApproval && input.requestId === undefined) {
+    if (input.voiceMode && (input.action || attemptedApproval) &&
+        (!input.action || !input.voiceConfirmationId || input.voiceConfirmationId !== session.pendingConfirmationId)) {
+      text = 'Please review the current preview and say confirm order or tap Confirm.';
+    } else if (session.highValuePrompted && attemptedApproval && input.requestId === undefined) {
       text = 'Confirm again with a new request ID to approve this high-value order.';
     } else {
       signal.throwIfAborted();
@@ -376,7 +381,7 @@ async function runClaimedTurn(
                 .catch(() => []) : [],
             ]);
             const turn = await runGenieTurn({
-              bridge, message, constraints: session, history: modelHistory(original.messages),
+              bridge, message, voiceMode: input.voiceMode, constraints: session, history: modelHistory(original.messages),
               signal,
               streamText: emit ? {
                 delta: (delta) => { streamed += delta; emit('text_delta', { delta }); },

@@ -33,6 +33,12 @@ export const genieSystemPrompt = [
   'For an explicit order and quantity, check the catalogue and use the requested quantity. If the total is over budget, give the current cap and ask whether to raise it. An explicit new rupee cap authorizes retrying the request within that cap and presenting a preview. It does not approve placement.',
 ].join('\n');
 
+export function buildGenieSystemPrompt(context: string, voiceMode = false) {
+  const meal = getIstMealSlot();
+  const system = `${genieSystemPrompt}\nCurrent IST meal: ${meal.label}. For open-ended requests, prefer verified options such as ${meal.keywords.join(', ')} when available and allowed.\nCurrent cart and chat restrictions, for reference: ${context}`;
+  return voiceMode ? system + "\nYou are in Live Voice Mode. Reply like a warm, friendly human in 1–2 short spoken sentences—no markdown, no bullet lists, no emojis. If an order preview is ready, state the dish, restaurant, and total clearly and ask the user to say 'confirm order' or tap Confirm." : system;
+}
+
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const budgetPattern = /\b(?:budget|max(?:imum)? total|under|up to|at most)\s*(?:of\s+|is\s+|:\s*)?(?:₹\s*|rs\.?\s*)?(\d+)\b(?![.,]\d|\s*(?:minutes?|mins?)\b)/i;
 const etaPattern = /\b(?:in|under|within|no more than|at most)\s+\d+\s*(?:minutes?|mins?)\b/gi;
@@ -323,6 +329,7 @@ function modelResult(name: GenieTool, result: McpResult): string {
 }
 
 interface TurnOptions {
+  voiceMode?: boolean;
   signal?: AbortSignal;
   streamText?: { delta: (text: string) => void; reset: () => void };
   resolveNamedOrder?: (restaurantQuery: string, dishQuery: string) => ReturnType<typeof resolveNamedOrder>;
@@ -511,7 +518,6 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     return finish(preview.ok ? summarize('preview_order', preview) : 'The item was added, but I couldn’t prepare a preview. ' + preview.message);
   }
 
-  const meal = getIstMealSlot();
   if (options.onDishCandidates && /^\s*(?:what should (?:i|we) eat|(?:order|show|suggest) (?:my|our) usual|kuch suggest karo|(?:suggest|recommend) (?:something|a dish)(?: for me)?)[.!?]*\s*$/i.test(message)) {
     const recommendations = await run('get_personalized_recommendations', { limit: 5 });
     if (recommendations.ok && dishCandidates('get_personalized_recommendations', recommendations.output).length) {
@@ -593,7 +599,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     profile: options.profile, constraints, suggestions: options.suggestions, latestOrderId: options.latestOrderId,
     cart: initialCart.ok ? initialCart.output : null,
   }).slice(0, 8000);
-  const system = `${genieSystemPrompt}\nCurrent IST meal: ${meal.label}. For open-ended requests, prefer verified options such as ${meal.keywords.join(', ')} when available and allowed.\nCurrent cart and chat restrictions, for reference: ${context}`;
+  const system = buildGenieSystemPrompt(context, options.voiceMode);
   let last: { name: GenieTool; result: McpResult } | undefined;
   let provider: Exclude<GenieProvider, 'fallback'> = 'gemini';
   let stage: ProviderStage = 'primary';

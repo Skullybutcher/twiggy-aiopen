@@ -1,0 +1,44 @@
+.modal {
+  width: min(540px, calc(100vw - 24px));
+  max-height: 90dvh;
+  padding: clamp(16px, 4vw, 28px);
+  margin: auto;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+.modal::backdrop { background: rgb(0 0 0 / 55%); }
+.modal > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.modal h2 { font-size: 19px; margin: 0; }
+.modal > header button, .center button, .trigger {
+  background: var(--surface-high);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+.trigger { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; }
+.center { display: grid; justify-items: center; gap: 14px; margin: 24px 0; }
+.center span { background: var(--success-soft); color: var(--on-success-soft); padding: 4px 12px; border-radius: 20px; }
+.orb {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffd08c, var(--primary) 70%);
+  box-shadow: 0 0 0 8px var(--surface-high);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .orb[data-phase="listening"] { transform: scale(calc(1 + var(--level, 0) * .22)); transition: transform 90ms; }
+  .orb[data-phase="speaking"] { animation: pulse 1s ease-in-out infinite alternate; }
+  @keyframes pulse { to { transform: scale(1.14); } }
+}
+.captions p { margin: 12px 0; line-height: 1.5; font-size: 14px; }
+.captions strong { color: var(--ink-muted); margin-right: 6px; }

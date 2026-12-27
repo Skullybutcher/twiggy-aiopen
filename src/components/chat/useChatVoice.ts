@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { spokenText } from '@/lib/spoken-text';
 
 interface Recognition {
   lang: string;
@@ -108,8 +109,7 @@ export function useChatVoice(setDraft: (text: string) => void) {
 
   function speak(text: string) {
     if (!replyEnabled.current || !canSpeak) return;
-    const spoken = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/₹/g, ' rupees ')
-      .replace(/[^\p{L}\p{M}\p{N}\s.,!?'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const spoken = spokenText(text);
     if (!spoken) return;
     const utterance = new SpeechSynthesisUtterance(spoken);
     utterance.lang = 'en-IN';
