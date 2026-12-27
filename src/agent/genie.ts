@@ -367,6 +367,12 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
   const { bridge, message } = options;
   const signal = options.signal;
   signal?.throwIfAborted();
+  if (/^(?:(?:i am|i['’]m)\s+)?hungry[.!?]*$|^bhook\s+lagi\s+hai[.!?]*$/i.test(message.trim())) {
+    return {
+      provider: 'fallback',
+      text: 'What are you in the mood for—a cuisine, something spicy or light, or a meal within a budget?',
+    };
+  }
   const usage: HostedUsage[] = [];
   // Callers can supply a full chat session. Only these two fields belong in the model context.
   const { excludedAllergens, maxEtaMinutes } = options.constraints;

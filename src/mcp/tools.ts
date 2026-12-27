@@ -304,7 +304,7 @@ export function registerTools(server: McpServer): void {
   });
 
   registerTool(server, 'add_to_cart', {
-    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and offer explicit confirmation here or checkout via the Twiggy link. Never call place_order in the same turn as add_to_cart.",
+    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Never call place_order in the same turn as add_to_cart.",
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
@@ -328,7 +328,7 @@ export function registerTools(server: McpServer): void {
   }, async ({ userId }) => cartPayload(await viewCart(userId)));
 
   registerTool(server, 'preview_order', {
-    description: 'Rechecks guardrails and previews the cart with a single-use confirmation_id valid for 10 minutes. Show the preview and safety receipt, and offer explicit confirmation here or checkout via the Twiggy link. Never call place_order in the same turn as preview_order or add_to_cart.',
+    description: "Rechecks guardrails and previews the cart with a single-use confirmation_id valid for 10 minutes. Show the preview and safety receipt. Include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Never call place_order in the same turn as preview_order or add_to_cart.",
     inputSchema: z.strictObject({ address: previewInput.shape.address, max_eta_minutes: previewInput.shape.maxEtaMinutes }),
     outputSchema: z.object({
       confirmation_id: z.uuid(), expires_at: z.iso.datetime(), restaurant, items: z.array(item),

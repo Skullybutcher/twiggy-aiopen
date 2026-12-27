@@ -408,6 +408,31 @@ describe('Genie model tools and offline commands', () => {
     },
   };
 
+  it.each(['I am hungry', "I'm hungry!", 'hungry', 'bhook lagi hai'])('clarifies "%s" before routing', async (message) => {
+    const call = vi.fn();
+    const listTools = vi.fn();
+    const result = await runGenieTurn({
+      message, history: [], profile, constraints, allowHosted: true,
+      bridge: { call, listTools, close: async () => {} },
+      emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {},
+    });
+    expect(result.text).toMatch(/\?$/);
+    expect(listTools).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(['What should I eat?', 'suggest something', 'kuch spicy veg under 300', 'I am hungry for dosa'])(
+    'keeps discovery for "%s"', async (message) => {
+      const call = vi.fn().mockResolvedValue(choices);
+      await runGenieTurn({
+        message, history: [], profile, constraints, allowHosted: false,
+        bridge: { call, listTools: async () => [], close: async () => {} },
+        emitTrace: () => {}, emitCart: () => {}, onPreview: async () => {}, onDishCandidates: () => {},
+      });
+      expect(call).toHaveBeenCalledWith('search_restaurants', expect.any(Object));
+    },
+  );
+
   it('broadens an allergen-emptied offline search once and suggests only returned open-restaurant dishes', async () => {
     const call = vi.fn().mockResolvedValueOnce(noResults)
       .mockResolvedValueOnce({ ok: true, output: { budgetCap: 200, excluded_allergens: ['egg'], max_eta_minutes: 14 } })
