@@ -376,6 +376,7 @@ export default function GenieChatClient() {
     submitMessage(draft);
   }
 
+  const micLabel = voice.listening ? 'Stop voice input' : 'Start voice input';
   const locked = busy !== null || !session || voice.listening;
   const pending = session?.pendingConfirmation ?? null;
   const inlinePreview = pending && messages.some(({ preview }) => preview?.confirmation_id === pending.confirmationId);
@@ -472,8 +473,15 @@ export default function GenieChatClient() {
             <label className={styles.srOnly} htmlFor="genie-message">Message Genie</label>
             <div className={styles.composerInput}>
               {voice.supported && <button type="button" className={styles.mic} aria-pressed={voice.listening}
-                aria-label={voice.listening ? 'Stop listening' : 'Start voice input'} disabled={locked && !voice.listening}
-                onClick={voice.toggleMic}>{voice.listening ? 'Stop' : 'Mic'}</button>}
+                aria-label={micLabel} title={micLabel} disabled={locked && !voice.listening} onClick={voice.toggleMic}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  {voice.listening ? <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none" /> : <>
+                    <rect x="9" y="2" width="6" height="13" rx="3" />
+                    <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6" />
+                  </>}
+                </svg>
+              </button>}
               <textarea id="genie-message" rows={2} maxLength={2000} value={draft} disabled={locked}
                 placeholder="Ask Genie for a dish or set a budget"
                 onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKey} />

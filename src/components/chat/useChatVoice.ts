@@ -12,6 +12,28 @@ interface Recognition {
   abort(): void;
 }
 
+function getSpeechRecognition() {
+  const browser = window as Window & {
+    SpeechRecognition?: new () => Recognition;
+    webkitSpeechRecognition?: new () => Recognition;
+  };
+  return browser.SpeechRecognition || browser.webkitSpeechRecognition;
+}
+
+function speechError(code: string) {
+  switch (code) {
+    case 'NotAllowedError':
+    case 'not-allowed': return 'Microphone permission denied. Allow mic access in browser settings.';
+    case 'service-not-allowed':
+    case 'network': return 'Browser speech service blocked or offline (try Chrome or Edge).';
+    case 'NotFoundError':
+    case 'audio-capture': return 'No microphone detected.';
+    case 'no-speech': return "Didn't catch that — tap the mic and try again.";
+    case 'InvalidStateError': return 'Microphone is busy. Tap the mic to try again.';
+    default: return "Voice input isn't supported in this browser.";
+  }
+}
+
 export function useChatVoice(setDraft: (text: string) => void) {
   const mic = useRef<Recognition | null>(null);
   const [supported, setSupported] = useState(false);
@@ -21,15 +43,38 @@ export function useChatVoice(setDraft: (text: string) => void) {
   const replyEnabled = useRef(false);
   const [canSpeak, setCanSpeak] = useState(false);
 
+  function discardMic() {
+    const stale = mic.current;
+    if (!stale) return;
+    mic.current = null;
+    stale.onresult = stale.onerror = stale.onend = null;
+    stale.abort();
+  }
+
   useEffect(() => {
-    const browser = window as Window & {
-      SpeechRecognition?: new () => Recognition;
-      webkitSpeechRecognition?: new () => Recognition;
-    };
-    const Recognizer = browser.SpeechRecognition || browser.webkitSpeechRecognition;
+    setSupported(!!getSpeechRecognition());
     setCanSpeak(!!window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined');
-    if (Recognizer) {
-      const recognition = new Recognizer();
+    return () => {
+      window.speechSynthesis?.cancel();
+      discardMic();
+    };
+  }, []);
+
+  function toggleMic() {
+    setError('');
+    if (listening) {
+      mic.current?.stop();
+      return;
+    }
+    window.speechSynthesis?.cancel();
+    try {
+      discardMic();
+      const SpeechRecognitionCtor = getSpeechRecognition();
+      if (!SpeechRecognitionCtor) {
+        setError(speechError('unsupported'));
+        return;
+      }
+      const recognition = new SpeechRecognitionCtor();
       recognition.lang = 'en-IN';
       recognition.interimResults = true;
       recognition.continuous = false;
@@ -40,37 +85,18 @@ export function useChatVoice(setDraft: (text: string) => void) {
       recognition.onerror = ({ error }) => {
         setListening(false);
         if (error === 'aborted') return;
-        setError(error === 'not-allowed' || error === 'service-not-allowed'
-          ? 'Allow microphone access in your browser to use voice input.'
-          : error === 'no-speech' ? 'No speech detected. Try again.' : 'Voice input unavailable. Try typing instead.');
+        setError(speechError(error));
       };
-      recognition.onend = () => setListening(false);
-      mic.current = recognition;
-      setSupported(true);
-    }
-    return () => {
-      window.speechSynthesis?.cancel();
-      if (mic.current) {
-        mic.current.onresult = mic.current.onerror = mic.current.onend = null;
-        mic.current.abort();
+      recognition.onend = () => {
         mic.current = null;
-      }
-    };
-  }, [setDraft]);
-
-  function toggleMic() {
-    if (!mic.current) return;
-    setError('');
-    if (listening) {
-      mic.current.stop();
-      return;
-    }
-    window.speechSynthesis?.cancel();
-    try {
-      mic.current.start();
+        setListening(false);
+      };
+      mic.current = recognition;
+      recognition.start();
       setListening(true);
-    } catch {
-      setError('Couldn’t start the microphone. Try again.');
+    } catch (cause) {
+      setListening(false);
+      setError(speechError(cause instanceof Error ? cause.name : 'unsupported'));
     }
   }
 
