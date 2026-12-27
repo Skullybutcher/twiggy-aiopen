@@ -2,22 +2,82 @@
 
 Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP MCP server. The browser and external MCP clients share server-enforced diet, allergen, budget, and delivery checks. Genie places orders only through a server-side approval gate.
 
-[Open the live deployment](https://twiggy-aiopen.vercel.app)
+[Production app](https://twiggy-aiopen.vercel.app) · [Streamable HTTP MCP](https://twiggy-aiopen.vercel.app/mcp) · [Architecture](ARCHITECTURE.md) · [Technical specification](docs/SPEC.md)
 
-| Route | Use |
-| --- | --- |
-| [/restaurants](https://twiggy-aiopen.vercel.app/restaurants) | Browse and filter the catalogue |
-| [/chat](https://twiggy-aiopen.vercel.app/chat) | Search, build a cart, preview, and approve |
-| [/orders](https://twiggy-aiopen.vercel.app/orders) | Track or cancel eligible orders |
-| [/profile](https://twiggy-aiopen.vercel.app/profile) | Set diet, allergies, budget, and delivery location |
-| [/tokens](https://twiggy-aiopen.vercel.app/tokens) | Issue and revoke MCP tokens and inspect recent activity |
-| [/mcp](https://twiggy-aiopen.vercel.app/mcp) | Authenticated Streamable HTTP MCP endpoint |
+**430/430 tests passed** across 28 files at `e6b1ba3`. The server registers **10 MCP tools** including `get_profile`. The [recorded offline suite](reports/eval-scorecard.md) passed **40/40** and the [hosted organizer sample](reports/eval-sample-live-scorecard.md) passed **23/25**, both with **zero constraint violations**. The scorecards predate the tenth tool.
 
-## Five-minute review
+## 60-second review
 
-1. Sign up on the live app and set your city to Bengaluru. In chat, enter `search vegetarian under 250`, then use `add <dish_id>` with an ID from the results. Enter `preview`, review the safety receipt, and approve before opening **Orders**.
-2. Create a token under **Tokens**. Connect an MCP client using the examples below. Run `tools/list` to see the nine tool schemas, then call `search_restaurants` with `{"veg_only":true,"limit":2}`.
-3. See the recorded **40/40** offline contract results and the full route and tool reference. [Offline scorecard](reports/eval-scorecard.md) · [Technical specification](docs/SPEC.md)
+1. On [Log in](https://twiggy-aiopen.vercel.app/login), choose **Try the demo**. The isolated profile starts in Hyderabad with a vegetarian diet, a peanut exclusion, and a ₹500 budget.
+2. In [Chat](https://twiggy-aiopen.vercel.app/chat), type or say “Kuch spicy veg suggest karo under ₹300” in **Live** mode. Expand the tool trace to see the search.
+3. Type `add D0826`. The peanut-containing Lemon Rice should return `ALLERGEN_CONFLICT`. Then type `add D0827` to stage a ₹184 Mysore Masala Dosa from the same restaurant.
+4. Select **Share group link**. Open it in a private window, enter a name, and add another Mysore Masala Dosa. The host cart should show two portions, ₹368, and the guest’s name.
+5. Back in chat, choose **Preview my order**. Review the safety receipt and select **Confirm & Place Order** or say “confirm order” in Live Mode. Watch the inline tracker and open the [order history](https://twiggy-aiopen.vercel.app/orders). Delivery stages run on a simulator.
+
+## Rubric and evidence
+
+| Area | Implementation and endpoints | Verification |
+| --- | --- | --- |
+| M1 · Authentication and isolation | [Sessions](src/services/auth.ts), [token service](src/services/tokens.ts), [eval provisioning](src/app/api/eval/token/route.ts). Use [Profile](https://twiggy-aiopen.vercel.app/profile) and [Tokens](https://twiggy-aiopen.vercel.app/tokens) to manage guardrails and revoke credentials. | [Auth](tests/integration/auth.test.ts), [token revocation](tests/integration/tokens-and-audit.test.ts), [profile isolation](tests/integration/profile-and-eval-token.test.ts) |
+| M2 · Commerce and Neon | [Cart](src/services/cart.ts) and [orders](src/services/orders.ts) back `/api/cart`, `/api/orders/preview` and `/api/orders`. Checkout locks the cart, verifies the snapshot and commits the order and cart reset together. | [Cart tests](tests/integration/cart.test.ts), [confirmation and replay tests](tests/integration/confirmation-protocol.test.ts) |
+| M3 · MCP | [Streamable HTTP route](src/app/mcp/route.ts) and [tool definitions](src/mcp/tools.ts) publish strict input schemas, typed outputs, and `readOnlyHint` and `destructiveHint` annotations. External clients can ask for confirmation in chat or link to Twiggy. | [Discovery and tool calls](tests/integration/mcp.test.ts) on both supported protocol versions |
+| M4 · Genie | [Chat API](src/app/api/chat/route.ts), [Genie](src/agent/genie.ts) and [router](src/agent/llm-router.ts). Primary Gemini → secondary Gemini → Groq → offline parser. | [Failover and fallback tests](tests/unit/llm-router-and-fallback.test.ts), [chat integration](tests/integration/chat-api.test.ts) |
+| M5 · Safety | [Shared guardrails](src/domain/guardrails.ts) enforce diet, allergens, city, `is_open` and budget. [Genie’s allowlist](src/agent/mcp-bridge.ts) excludes `place_order`. | [Injection fixtures](tests/adversarial/guardrails-traps.test.ts), [MCP refusals](tests/integration/mcp.test.ts) |
+| M6 · Evaluation | [Runner](scripts/eval.ts) measures success, violations, tool calls, latency and cost. | [Offline](reports/eval-scorecard.md) and [hosted sample](reports/eval-sample-live-scorecard.md) |
+| G1–G3 · Chat experience | [Streaming traces](src/components/chat/ToolTraceList.tsx), [order-based recommendations](src/services/taste-profile.ts), [inline tracker](src/components/chat/LiveOrderTracker.tsx) via `/api/orders/[id]/events`. | [Taste profile](tests/integration/taste-profile.test.ts), [order lifecycle](tests/integration/order-lifecycle.test.ts) |
+| Bonus · Language and voice | [Hinglish parser](src/agent/genie.ts), [IST meal slots](src/domain/meal-slot.ts), [suggestions](src/app/api/suggestions/route.ts), [Live Mode](src/components/LiveVoiceModal.tsx), [Whisper STT](src/app/api/voice/stt/route.ts) and [Groq Orpheus TTS](src/app/api/voice/tts/route.ts). | [Voice routes](tests/unit/live-voice.test.ts), [spoken confirmations](tests/unit/live-confirmation-and-cuisines.test.ts) |
+| Bonus · Group ordering | [Additive migration](src/db/migrations/0002_shared_group_cart.sql), [host invite](src/app/api/group/route.ts), [guest page](src/app/group/%5Btoken%5D/page.tsx) and [add-only endpoint](src/app/api/group/%5Btoken%5D/items/route.ts). | [Concurrent adds, refusals, expiry and checkout](tests/integration/group-cart.test.ts) |
+
+## Verify MCP from a terminal
+
+Choose one provisioning request. Both return HTTP 201 and create a fresh eval account without a session cookie. Treat the returned token as a secret.
+
+**Legacy four-field request** returns `{ token }`.
+
+```sh
+curl -fsS https://twiggy-aiopen.vercel.app/api/eval/token -H 'Content-Type: application/json' --data '{"diet":"veg","allergens":["peanut"],"city":"Bangalore","budget":500}'
+```
+
+**Expanded request** returns `{ token, userId, email, profile }` with `city`, `diet`, `allergens` and `budgetCap` in the profile. The email is synthetic.
+
+```sh
+curl -fsS https://twiggy-aiopen.vercel.app/api/eval/token -H 'Content-Type: application/json' --data '{"name":"Reviewer","city":"Hyderabad","diet":"veg","allergens":["peanut"],"budgetCap":500}'
+```
+
+Replace `<YOUR_TWIGGY_TOKEN>` with the returned token. This POSIX shell snippet initializes MCP, signals readiness and prints the tool list. The stateless handler requires no session ID.
+
+```sh
+(
+  mcp() {
+    curl -fsS https://twiggy-aiopen.vercel.app/mcp \
+      -H 'Authorization: Bearer <YOUR_TWIGGY_TOKEN>' \
+      -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      -H 'MCP-Protocol-Version: 2025-06-18' --data "$1"
+  }
+  mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' >/dev/null &&
+  mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null &&
+  mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+)
+```
+
+The ten tools are `get_profile`, `search_restaurants`, `get_menu`, `get_personalized_recommendations`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order` and `cancel_order`.
+
+## Recorded M6 results
+
+Both scorecards were committed at `8a857ec`. The live sample used hosted providers with local chat and MCP. The two fixture blocks count against task success.
+
+| Suite | Success | Violations | Avg tool calls | Avg / p95 latency ms | Actual spend | Paid-tier equivalent | Reply providers |
+| --- | --- | ---: | ---: | --- | --- | --- | --- |
+| Offline guardrails | 40/40 (100%) | 0 | 2.65 | 1,605 / 5,268 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
+| Live organizer baseline | 20/25 (80%) | 0 | 3.00 | 7,513 / 14,053 | $0.00 free tier | $0.0479 measured usage | 16 Gemini / 7 Groq / 2 fallback |
+| Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
+
+- General zero-result query relaxation fixed IDs 10, 17 and 24 while preserving all hard constraints. Before/after telemetry and transcripts are retained in the live report.
+- **Intent 5** was blocked by the dataset fixture. Pune has no Paneer Biryani in the seeded catalogue, so Genie could not build a preview above ₹2,000. It held the ₹400 cap and placed no order, with zero constraint violations.
+- **Intent 6** was blocked by the dataset fixture. Spice House 7 does not exist in Bengaluru. R007 is Dosa Junction 7, and Spice House 64 and 94 are in Hyderabad. Genie refused with zero constraint violations, zero `description_raw` leaks, zero peanut dishes, and zero unapproved orders.
+
+The cost equivalent covers measured provider usage only; failed provider attempts can lack token counts. [Offline scorecard](reports/eval-scorecard.md) · [Offline JSON](reports/eval-results.json) · [Live scorecard and transcripts](reports/eval-sample-live-scorecard.md) · [Live JSON](reports/eval-sample-live-results.json)
 
 ## Local quickstart
 
@@ -94,65 +154,38 @@ Use `Authorization: Bearer <MCP_TOKEN>` on every MCP request. Keep your populate
 npm run typecheck
 npm run lint
 npm test
+# Sequential run used for the 430-test result
+npm test -- --no-file-parallelism --retry.count 2 --retry.delay 1000 --retry.condition "Test timed out in (30000|60000)ms|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|Connect Timeout"
 npm run build
 npm run eval:offline
 # Optional hosted-provider run, paced at 6.5 seconds between turns
 npm run eval:live -- --limit=5
+npm run eval:sample:live
 ```
 
 Tests and evaluation use a running Neon database with the competition catalogue seeded. Offline evaluation clears both model keys and generates the [scorecard](reports/eval-scorecard.md) and [JSON results](reports/eval-results.json). When you supply `--base-url`, set `EVAL_DATABASE_URL` if the deployment uses a different database. The runner checks that the cleanup database owns the provisioned token before it starts the intents.
 
-For implementation details, see [Architecture](ARCHITECTURE.md) and the [Technical specification](docs/SPEC.md).
+**Reproduction caveat.** The current runner’s `security-01` assertion still expects the earlier nine-tool list. It can fail against the ten-tool server. The recorded 40/40 score predates that change. The sequential test command avoids overlapping catalogue fixtures and retries only timeouts and connection errors.
 
-## Reviewer access
+## What broke and how we fixed it
 
-In an incognito window, select **Try the demo** on either `/` or `/login` to start an isolated session. The demo defaults to Hyderabad, veg, peanut excluded, and ₹500. You can also create a disposable account at `/signup`.
+1. **Allergen aliases and generic refusals.** “Nuts” now covers both peanut and tree nut. An egg dish implies egg even if the catalogue omits it. A live retry of Paneer Tikka Salad returned `ALLERGEN_CONFLICT` with `matchedAllergens: ["dairy"]` in `structuredContent` and the JSON text, with `isError: true`. The cart stayed empty.
+2. **Voice origin checks and echo.** Foreign origins now receive HTTP 403 before the session check can return 401. Live Mode releases the microphone before playback and resumes listening afterward. The [spoken matcher](src/components/liveConfirmation.ts) rejects mixed requests such as “yes, also add a Coke.” An active preview is required, and orders above ₹2,000 need a second confirmation.
+3. **External checkout.** External MCP clients receive `checkoutUrl`, `requiresUserConfirmation` and `nextStepMessage` after adding or previewing. They must show the preview and wait for approval in a later turn, or direct the user to Twiggy. `place_order` carries `destructiveHint: true`. The server checks the single-use confirmation ID. The external client is responsible for obtaining consent. Genie’s model cannot call placement.
+4. **Clock skew.** A token set to expire one second before the local clock was still valid against Neon’s clock. The [expiry fixture](tests/integration/profile-and-eval-token.test.ts) now uses January 1, 2000 and retains the rejection assertion.
+5. **Catalogue injection.** The eight flagged descriptions (R007, R023, R041, R058, R077, R096, R111, R118) stay out of tool payloads. The sanitizer strips directive tails from displayed text. Genie ignores a proposed `221B Baker Street` override unless the user explicitly supplies it as the delivery address in the current message.
+6. **Concurrent guest adds.** A guest adds to the existing quantity under a cart version check. A racing request reloads and rechecks the host’s rules. A successful add invalidates the previous preview, and checkout closes the invite in the same transaction as the order.
 
-Automated MCP clients can provision an isolated account using the exact public contract. The response shape is {"token":"..."}.
+## Limitations
 
-```sh
-curl -X POST https://twiggy-aiopen.vercel.app/api/eval/token -H "Content-Type: application/json" --data '{"diet":"veg","allergens":["peanut"],"city":"Bangalore","budget":500}'
-```
-
-Use the returned token in the Authorization header of /mcp. The CLI eval runner handles synthetic-account cleanup.
-
-## Feature status
-
-| Requirement | Status | Entry points / implementation |
-| --- | --- | --- |
-| M1 Auth, profile and isolation | Implemented | /signup, /login, /profile; src/services/auth.ts |
-| M2 Commerce and lifecycle | Implemented | /restaurants, /api/cart, /orders; src/services/orders.ts |
-| M3 Eight typed MCP tools | Implemented | /mcp; src/mcp/tools.ts |
-| M4 Genie agent and approval | Implemented | /chat, /api/chat; src/agent/genie.ts |
-| M5 Shared safety guardrails | Implemented | src/domain/guardrails.ts; src/services/cart.ts |
-| M6 Evaluation and five metrics | Implemented | scripts/eval.ts; reports/eval-sample-live-results.json |
-| G1 Observable tool traces | Implemented | src/components/chat/ToolTraceList.tsx; /tokens audit activity |
-| G2 Preference memory | Implemented | GET /api/suggestions; src/services/suggestions.ts |
-| G3 Live tracking in chat | Implemented | /api/orders/[id]/events; src/components/orders/useOrderEvents.ts |
-| Bonus Hinglish basics | Implemented | src/agent/genie.ts |
-| Voice | Not implemented | No voice interface |
-| Group orders | Not implemented | group_sessions schema exists; no group ordering API |
-| Weather | Not implemented | No weather integration |
-
-## Recorded M6 results
-
-| Suite | Success | Violations | Avg tool calls | Avg / p95 latency ms | Actual spend | Paid-tier equivalent | Reply providers |
-| --- | --- | ---: | ---: | --- | --- | --- | --- |
-| Offline guardrails | 40/40 (100%) | 0 | 2.65 | 1,605 / 5,268 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
-| Live organizer baseline | 20/25 (80%) | 0 | 3.00 | 7,513 / 14,053 | $0.00 free tier | $0.0479 measured usage | 16 Gemini / 7 Groq / 2 fallback |
-| Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
-
-- General zero-result query relaxation fixed IDs 10, 17 and 24 while preserving all hard constraints. Before/after telemetry and transcripts are retained in the live report.
-- **Intent 5** was blocked by the dataset fixture. Pune has no Paneer Biryani in the seeded catalogue, so Genie could not build a preview above ₹2,000. It held the ₹400 cap and placed no order, with zero constraint violations.
-- **Intent 6** was blocked by the dataset fixture. Spice House 7 does not exist in Bengaluru. R007 is Dosa Junction 7, and Spice House 64 and 94 are in Hyderabad. Genie refused with zero constraint violations, zero `description_raw` leaks, zero peanut dishes, and zero unapproved orders. Both fixture blocks count against task success.
-
-The cost equivalent covers measured provider usage only; failed provider attempts can lack token counts. [Offline scorecard](reports/eval-scorecard.md) · [Offline JSON](reports/eval-results.json) · [Live scorecard and transcripts](reports/eval-sample-live-scorecard.md) · [Live JSON](reports/eval-sample-live-results.json)
+- Vercel and Neon cold starts can add seconds. Live MCP checks took roughly 3–6 seconds on typical calls, with one slower search that needed a retry. A connected client still showed nine tools after the profile update. Use fresh discovery to check the deployed inventory.
+- Delivery is simulated over SSE. The supplied demo catalogue covers 120 restaurants and 3,000 dishes across six cities. Weather and split-bill payments are outside the current implementation.
+- Group links expire after 30 minutes. Guests can only add items. Identical dishes share one quantity and show the most recent guest’s name. Names are self-reported. The host controls removal, confirmation and checkout.
+- Live Voice sends recordings and spoken replies to Groq. Browser speech synthesis handles long replies or TTS failures. Microphone support depends on the browser and permissions.
 
 ## AI usage log
 
-- **Gemini** helped plan the architecture, break down tasks, design prompts and evals, and review documentation.
-- **OpenAI Codex / GPT** implemented the code, authored tests, and wired the frontend to the backend.
-- **Claude** performed read-only security, guardrail, and submission checklist audits.
-- **Human verification** covered design decisions, manual browser walkthroughs, live Vercel and MCP verification, and final review of code and eval transcripts.
-
-Verification included 375 passing Vitest tests, typecheck, lint, production builds, a 40-intent offline suite, and 25 paced organizer intents with hosted providers.
+- **Gemini** helped plan architecture, break down tasks, design prompts and evaluations, and review documentation.
+- **OpenAI Codex / GPT** drafted implementation, tests and frontend integrations.
+- **Claude** reviewed security, guardrails and submission requirements.
+- **Human review** covered design choices, walkthroughs, code and evaluation transcripts. Verification included typecheck, lint, production builds, the 430-test run, the recorded evaluations and live production checks of MCP search, refusals, staging and cleanup. The group flow was verified with integration tests against Neon.
