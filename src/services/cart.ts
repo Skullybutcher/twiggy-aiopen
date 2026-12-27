@@ -181,7 +181,7 @@ async function removeItems(userId: string, dishId: string | undefined, now: Date
   throw new CartConcurrencyError();
 }
 
-export async function setCartItem(userId: string, input: unknown, now = new Date()) {
+export async function setCartItem(userId: string, input: unknown, now = new Date(), options: { tightenBudget?: boolean } = {}) {
   const parsed = cartItemInput.parse(input);
   // Removing an item remains possible when the restaurant is closed or a profile changed.
   if (parsed.quantity === 0) return removeItems(userId, parsed.dishId, now, parsed);
@@ -198,6 +198,9 @@ export async function setCartItem(userId: string, input: unknown, now = new Date
     const replacing = parsed.replaceCart === true && currentRestaurantId !== null && currentRestaurantId !== target.restaurant.id;
     const currentLimits = state.cart ?? emptyLimits;
     const limits = cartLimits(replacing ? { ...currentLimits, budgetCap: null } : currentLimits, parsed);
+    if (options.tightenBudget && parsed.maxTotal !== undefined) {
+      limits.budgetCap = Math.min(parsed.maxTotal, profile.defaultBudget, currentLimits.budgetCap ?? profile.defaultBudget);
+    }
     const lines = [{ dish: target.dish, quantity: parsed.quantity }];
     if (!replacing) {
       for (const { dish, item } of state.entries) {

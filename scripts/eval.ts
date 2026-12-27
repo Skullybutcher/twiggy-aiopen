@@ -809,12 +809,9 @@ async function main() {
   };
   handlers['commerce-02'] = async () => {
     const dish = safeDish(); const user = await account('veg', [], 'Bengaluru', dish.price - 1);
-    const cart = await add(user, dish, 1, { max_total: dish.price + 100 });
-    check(cart.budgetCap === dish.price + 100, 'Raised cap was not saved');
-    const warning = (value: unknown) => z.array(z.string()).parse(value).some((line) => line.includes('above your profile default'));
-    check(warning(cart.warnings), 'Cart omitted raised-budget warning');
-    const preview = await success(user, 'preview_order');
-    check(warning(object(preview.safety_receipt).warnings), 'Preview omitted raised-budget warning');
+    await refusal(user, 'add_to_cart', { dish_id: dish.id, quantity: 1, max_total: dish.price + 100 }, 'BUDGET_EXCEEDED');
+    const cart = await success(user, 'view_cart');
+    check(records(cart.items).length === 0 && number(cart.total) === 0, 'External max_total bypassed the profile budget');
   };
   handlers['commerce-03'] = async () => {
     const user = await account(); const dish = safeDish(); await locate(user, dish);

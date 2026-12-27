@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { classifyApprovalIntent, decideApproval, extractSessionConstraints } from '@/domain/approval';
 
 describe('approval intent', () => {
-  it.each(['yes', ' Yes Please! ', 'confirm', 'PLACE ORDER.', 'go ahead', 'confirm order', 'proceed', 'confirm and place order', 'haan'])(
+  it.each(['yes', ' Yes Please! ', 'confirm', 'PLACE ORDER.', 'go ahead', 'confirm order', 'proceed', 'confirm and place order', 'haan', 'haan confirm karo', 'confirm karo'])(
     'approves the complete message %j', (text) => expect(classifyApprovalIntent(text)).toBe('approve'),
   );
   it.each(['no', 'cancel', 'wait', 'stop', 'change', 'remove the fries'])(
     'rejects %j', (text) => expect(classifyApprovalIntent(text)).toBe('reject'),
   );
-  it.each(['yes, add garlic bread', 'haan, also add a coke', 'confirm and place order but make it two', 'yes but make it two', 'maybe', 'how much is it?', 'yes?', 'do not confirm', ''])(
+  it.each(['yes, add garlic bread', 'haan, also add a coke', 'haan confirm karo and add a coke', 'confirm karo but make it two', 'confirm and place order but make it two', 'yes but make it two', 'maybe', 'how much is it?', 'yes?', 'do not confirm', ''])(
     'does not treat %j as approval', (text) => expect(classifyApprovalIntent(text)).toBe('other'),
   );
 });

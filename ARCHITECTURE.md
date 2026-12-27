@@ -85,7 +85,7 @@ Authenticated routes forward recordings to Groq Whisper (`whisper-large-v3-turbo
 
 | Decision | Consequence and next step |
 | --- | --- |
-| Budget Option B | An explicit `max_total` can raise the cart cap above the profile default. Cart and preview display a warning. A future tighten-only policy would change this contract. |
+| Budget Option B | Genie explicit user-authorized raises and REST budget overrides can raise the cart cap above the profile default. External MCP max_total only tightens the cap. Cart and preview display a warning. A future tighten-only policy would change this contract. |
 | Per-instance rate limits | In-memory counters are local to each serverless instance. Redis or Upstash would enforce shared limits across instances. |
 | Per-order token spend limit | A token limit caps individual orders. A cumulative rolling limit would require durable spend accounting. |
 | Search pagination | The cursor anchors to a restaurant ID in the current sorted result. An `is_open` change can reorder the next page, so restart the search if the page shifts. Stable pagination across updates would require a snapshot or versioned cursor. |
@@ -130,3 +130,5 @@ For long-running deployments, a scheduled job could prune stale isolated demo ac
 Hinglish normalization maps common search, spice, budget, exclusion and tracking phrases to the same tool arguments. Existing canonical allergen extraction handles exclusions; explicit approval remains subject to the shared approval state machine.
 
 Preview writes a confirmation row and advertises `readOnlyHint: false`. Exact typed approval phrases include “confirm and place order” and “haan”; compound requests still do not approve. The offline scorecard and JSON are refreshed and committed with this final audit update. [Offline scorecard](reports/eval-scorecard.md)
+
+External MCP max_total is clamped to the lower of the profile default budget and any existing cart cap. Genie retains explicit user-requested raises through a server-only in-process context; REST budget overrides keep their existing behavior.

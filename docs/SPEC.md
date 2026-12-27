@@ -117,3 +117,5 @@ PostgreSQL stores users, sessions, profiles, token hashes, catalogue rows, carts
 The [40-intent manifest](../tests/eval/intents.json) drives local offline checks across happy paths, guardrails, commerce, confirmation, Genie, and security. Offline chat clears hosted model keys. The optional live mode paces chat turns. Remote runs verify the cleanup database after receiving the first remote token using `--db-url`, `EVAL_DATABASE_URL`, or `DATABASE_URL` in that order. The CLI deletes its synthetic fixtures and verifies cleanup. [Evaluation runner](../scripts/eval.ts)
 
 Vercel hosts the Next.js application at the [live deployment](https://twiggy-aiopen.vercel.app), with Neon providing persistent state.
+
+External MCP max_total is clamped to the lower of the profile default budget and any existing cart cap. Genie retains explicit user-requested raises through a server-only in-process context; REST budget overrides keep their existing behavior.

@@ -1,4 +1,5 @@
 import type { McpServer, ServerContext, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { ORDER_PROGRESSION } from '@/domain/lifecycle';
 import { getMcpAuth } from '@/mcp/auth';
@@ -15,6 +16,12 @@ import { getPersonalizedRecommendations } from '@/services/taste-profile';
 import { dishCard } from '@/lib/dish-card';
 
 const excludedAllergens = z.array(z.string().trim().min(1)).optional();
+const genieMcpUser = new AsyncLocalStorage<string>();
+
+// Set only by the in-process server bridge, never by HTTP headers or tool arguments.
+export function withGenieMcpContext(userId: string, operation: () => Promise<Response>) {
+  return genieMcpUser.run(userId, operation);
+}
 const minutes = z.number().int().nonnegative();
 const rupees = z.number().int().nonnegative();
 const orderStatus = z.enum([...ORDER_PROGRESSION, 'CANCELLED']);
@@ -322,7 +329,7 @@ export function registerTools(server: McpServer): void {
   });
 
   registerTool(server, 'add_to_cart', {
-    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. Pass max_total or replace_cart only when the user explicitly asked. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as add_to_cart.",
+    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. Pass max_total or replace_cart only when the user explicitly asked. External max_total is clamped to the lower of the profile default budget and any existing cart cap; it can only tighten the limit. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as add_to_cart.",
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
@@ -335,7 +342,7 @@ export function registerTools(server: McpServer): void {
       dishId: args.dish_id, quantity: args.quantity, maxTotal: args.max_total,
       maxEtaMinutes: args.max_eta_minutes,
       replaceCart: args.replace_cart, extraAllergens: args.exclude_allergens,
-    })),
+    }, undefined, { tightenBudget: genieMcpUser.getStore() !== userId })),
     ...checkoutGuidance(args.quantity ? 'add' : 'remove'),
   }));
 

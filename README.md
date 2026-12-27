@@ -193,3 +193,5 @@ The sequential test command avoids overlapping catalogue fixtures and retries on
 - **Human review** covered design choices, walkthroughs, code and evaluation transcripts. Verification included typecheck, lint, production builds, the historical 430-test run, the latest 433/434 sequential run and isolated rerun, 94/94 focused Phase 3b tests, the recorded evaluations and live production checks of MCP search, refusals, staging and cleanup. The group flow was verified with integration tests against Neon.
 
 Preview writes a confirmation row and advertises `readOnlyHint: false`. Exact typed approval phrases include “confirm and place order” and “haan”; compound requests still do not approve. The offline scorecard and JSON are refreshed and committed with this final audit update. [Offline scorecard](reports/eval-scorecard.md)
+
+External MCP max_total is clamped to the lower of the profile default budget and any existing cart cap. Genie retains explicit user-requested raises through a server-only in-process context; REST budget overrides keep their existing behavior.

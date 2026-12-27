@@ -2,6 +2,7 @@ import { jsonSchema, tool } from 'ai';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { POST as mcpPost } from '@/app/mcp/route';
+import { withGenieMcpContext } from '@/mcp/tools';
 import { getDb } from '@/db';
 import { apiTokens } from '@/db/schema';
 import type { SessionConstraints } from '@/domain/approval';
@@ -67,14 +68,14 @@ function internalClient(userId: string) {
       label: 'Genie internal', expiresAt: new Date(Date.now() + 180000),
     }));
     const requestId = ++id;
-    const response = await mcpPost(new Request('http://localhost/mcp', {
+    const response = await withGenieMcpContext(userId, () => mcpPost(new Request('http://localhost/mcp', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': '2025-06-18', Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }),
-    }));
+    })));
     if (!response.ok) throw new Error('MCP request failed');
     const body = await response.text();
     const messages: unknown[] = response.headers.get('content-type')?.includes('text/event-stream')

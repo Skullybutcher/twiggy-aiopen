@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { z } from 'zod';
 import { POST as evalToken } from '@/app/api/eval/token/route';
 import { POST as mcp } from '@/app/mcp/route';
-import { getGenieLlmTools } from '@/agent/mcp-bridge';
+import { createGenieMcpBridge, getGenieLlmTools } from '@/agent/mcp-bridge';
 import { getDb } from '@/db';
 import { apiTokens, auditLog, carts, confirmations, dishes, orders, restaurants, sessions, users } from '@/db/schema';
 import { createApiToken, revokeApiToken } from '@/services/tokens';
@@ -318,7 +318,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     });
     expect(approved.safety_receipt).toEqual({
       diet_checked: 'veg', allergens_checked: ['peanut'], restaurant_open: true, total: mealPrice * 2,
-      budget_cap: 3100, warnings: ['Cart budget cap (₹3100) is above your profile default (₹3000).'],
+      budget_cap: 3000, warnings: [],
       disclaimer: expect.any(String),
     });
     const placed = await success(veg.token, 'place_order', { user_confirmed: true, confirmation_id: approved.confirmation_id });
@@ -495,6 +495,27 @@ describe('Streamable HTTP MCP with Neon', () => {
     }
     expect(await orderCount(owner)).toBe(0);
     expect(await setQuantity(owner.token, 0)).toMatchObject({ excluded_allergens: [], items: [] });
+  }, timeout);
+
+  it('clamps external budget overrides while preserving Genie server-authorized raises', async () => {
+    vi.useRealTimers();
+    const owner = await provision('veg');
+    const bridge = createGenieMcpBridge(owner.userId, { excludedAllergens: [], maxEtaMinutes: null });
+    try {
+      await refusal(owner.token, 'add_to_cart', { dish_id: dishId.safe, quantity: 10, max_total: 4000 }, 'BUDGET_EXCEEDED');
+      expect(await success(owner.token, 'view_cart')).toMatchObject({ items: [], budgetCap: null });
+      const raised = await bridge.call('add_to_cart', { dish_id: dishId.safe, quantity: 10, max_total: 4000 });
+      expect(raised).toMatchObject({ ok: true, output: { total: 3430, budgetCap: 4000 } });
+      await refusal(owner.token, 'add_to_cart', { dish_id: dishId.safe, quantity: 11, max_total: 5000 }, 'BUDGET_EXCEEDED');
+      const lowered = await success(owner.token, 'add_to_cart', { dish_id: dishId.safe, quantity: 1, max_total: 1000 });
+      expect(lowered.budgetCap).toBe(1000);
+      expect((await success(owner.token, 'add_to_cart', { dish_id: dishId.safe, quantity: 1, max_total: 2000 })).budgetCap).toBe(1000);
+      expect(await orderCount(owner)).toBe(0);
+    } finally {
+      await bridge.close();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(now);
+    }
   }, timeout);
 
   it('blocks injected MCP addresses before creating confirmations and permits ordinary addresses', async () => {
