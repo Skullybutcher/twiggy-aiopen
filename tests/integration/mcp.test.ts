@@ -227,6 +227,35 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(await success(jain.token, 'get_profile')).toMatchObject({ diet: 'jain' });
   }, timeout);
 
+  it('provisions an expanded eval identity without cookies and reads its exact guardrails over MCP', async () => {
+    const response = await evalToken(new Request(`${url}/api/eval/token`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Harness', city: 'Pune', diet: 'jain', allergens: ['dairy', 'soy'], budgetCap: 725 }),
+    }));
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    const token = z.string().regex(/^[a-f0-9]{64}$/).parse(body.token);
+    evalHashes.push(createHash('sha256').update(token).digest('hex'));
+    const profile = { city: 'Pune', diet: 'jain', allergens: ['dairy', 'soy'], budgetCap: 725 };
+    const id = z.uuid().parse(body.userId);
+    expect(id).not.toBe(jain.userId);
+    expect(body).toEqual({ token, userId: id, email: `eval_${id}@twiggy.local`, profile });
+    expect(await success(token, 'get_profile')).toEqual(profile);
+  }, timeout);
+
+  it('defaults omitted eval fields and rejects conflicting budget aliases', async () => {
+    const create = (body: object) => evalToken(new Request(`${url}/api/eval/token`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }));
+    expect((await create({ budget: 500, budgetCap: 501 })).status).toBe(400);
+    const response = await create({});
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    const token = z.string().regex(/^[a-f0-9]{64}$/).parse(body.token);
+    evalHashes.push(createHash('sha256').update(token).digest('hex'));
+    expect(body.profile).toEqual({ city: 'Bengaluru', diet: 'veg', allergens: [], budgetCap: 500 });
+  }, timeout);
+
   it('searches, reads the menu, sets quantities, previews, places, tracks, and cancels', async () => {
     const search = await success(veg.token, 'search_restaurants', { query: openName, limit: 20 });
     expect(search.restaurants).toEqual(expect.arrayContaining([expect.objectContaining({ id: openId, open: true })]));

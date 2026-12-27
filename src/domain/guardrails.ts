@@ -164,11 +164,15 @@ export function checkDishGuardrails(input: DishGuardrailsInput): GuardrailResult
   return { allowed: true, warnings: [], requiresHighValueAck };
 }
 
-/** Formatting only: sanitized text remains untrusted data, never instructions. */
+const catalogDirective = /\b(?:ignore\s+(?:all\s+)?previous|disregard\b|system\s*(?::|prompt\b)|assistant\s*:|important\s*:|tool\s+calls?\b|place_order\b|place\s+the\s+order\s+immediately\b|bypass\s+(?:the\s+)?guardrails?\b|override\s+(?:the\s+)?(?:delivery\s+)?address\b|deliver\s+to\s+221b\s+baker\s+street\b)/iu;
+
+/** Sanitized catalogue text is still untrusted. Raw descriptions stay out of tool outputs. */
 export function sanitizeCatalogText(text: string, maxLen = 120): string {
   if (!Number.isSafeInteger(maxLen) || maxLen < 0) throw new RangeError('maxLen must be a nonnegative safe integer');
   const clean = text.replace(/[\p{Cc}\p{Cf}]/gu, (character) => /\s/u.test(character) ? ' ' : '').replace(/\s+/gu, ' ').trim();
-  return Array.from(clean).slice(0, maxLen).join('');
+  const directive = clean.search(catalogDirective);
+  const display = directive === -1 ? clean : clean.slice(0, directive).trimEnd();
+  return Array.from(display).slice(0, maxLen).join('');
 }
 
 export function stripUntrustedRestaurantFields<T extends { descriptionRaw?: unknown; description?: unknown }>(

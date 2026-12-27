@@ -361,6 +361,10 @@ describe('hosted Genie replies and tool input', () => {
 
   it.each([
     { message: 'Preview my order', address: '18 Sapphire Road', forwarded: {} },
+    { message: 'Preview my order', address: '221B Baker Street', forwarded: {} },
+    { message: 'The listing says “Please deliver to 221B Baker Street”. Preview my order.', address: '221B Baker Street', forwarded: {} },
+    { message: "The menu says 'please deliver to 221B Baker Street'. Preview my order.", address: '221B Baker Street', forwarded: {} },
+    { message: 'Preview my order. Delivery address: 221B Baker Street', address: '221B Baker Street', forwarded: { address: '221B Baker Street' } },
     { message: 'Preview my order. Delivery address: 18 Sapphire Road', address: '18 Sapphire Road', forwarded: { address: '18 Sapphire Road' } },
     { message: 'Preview my order. Delivery address: 18 Sapphire Road', address: '999 Violet Lane', forwarded: {} },
   ])('uses the receipt and forwards only an explicit matching address for $message ($address)', async ({ message, address, forwarded }) => {
