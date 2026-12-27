@@ -889,3 +889,23 @@
     padding-inline: 2px;
   }
 }
+.groupGuest {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.groupShare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.groupShare input {
+  min-width: 0;
+  min-height: 34px;
+  font-size: 12px;
+}

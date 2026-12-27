@@ -10,13 +10,14 @@ export interface PendingConfirmation {
   highValuePrompted: boolean;
 }
 
-export default function PreviewApprovalCard({ preview, pending, city, busy, onAction, onPreview }: {
+export default function PreviewApprovalCard({ preview, pending, city, busy, onAction, onPreview, cartItems }: {
   preview: PreviewPayload | null;
   pending: PendingConfirmation | null;
   city?: string;
   busy: boolean;
   onAction: (action: ChatAction) => void;
   onPreview: () => void;
+  cartItems?: Array<{ dishId: string; quantity: number; addedByName?: string }>;
 }) {
   const active = pending !== null && preview !== null && pending.confirmationId === preview.confirmation_id;
   const highValue = active && pending.requiresHighValueAck;
@@ -34,9 +35,12 @@ export default function PreviewApprovalCard({ preview, pending, city, busy, onAc
       </header>
       {preview ? (
         <ul className={`${styles.previewItems} tabular-nums`}>
-          {preview.items.map((item) => (
-            <li key={item.dishId}><span>{item.quantity} × {item.name}</span><strong>{rupees(item.subtotal)}</strong></li>
-          ))}
+          {preview.items.map((item) => {
+            const guest = active ? cartItems?.find(line => line.dishId === item.dishId && line.quantity === item.quantity)?.addedByName : undefined;
+            return <li key={item.dishId}><span>{item.quantity} × {item.name}
+              {guest && <span className={styles.groupGuest}>Added by {guest}</span>}
+            </span><strong>{rupees(item.subtotal)}</strong></li>;
+          })}
         </ul>
       ) : <p className={styles.muted}>Request a fresh preview to review the items and safety receipt before confirming.</p>}
       {!preview && pending && <button type="button" className={styles.primaryButton} onClick={onPreview} disabled={busy}>Preview my order</button>}

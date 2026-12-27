@@ -20,6 +20,7 @@ import ToolTraceList from './ToolTraceList';
 import type { ChatTrace } from './ToolTraceList';
 import styles from './chat.module.css';
 import { useChatVoice } from './useChatVoice';
+import { useGroupCartShare } from './useGroupCartShare';
 import LiveVoiceModal from '../LiveVoiceModal';
 import liveStyles from '../LiveVoiceModal.module.css';
 
@@ -411,8 +412,20 @@ export default function GenieChatClient() {
     return await submitMessage(text, true) ?? '';
   }
   const previewActions = { busy: locked, onAction: submitAction, onPreview: () => submitMessage('Preview my order') };
+  const group = useGroupCartShare(session?.sessionId, Boolean(cart?.restaurant), locked, setCart);
+  const groupControls = cart?.restaurant && <div className={styles.groupShare}>
+    {group.invite ? <>
+      <span className={styles.groupGuest}>30-min invite · expires {new Date(group.invite.expiresAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST</span>
+      <input type="url" readOnly aria-label="Group invite URL" value={group.invite.href}
+        onFocus={event => event.currentTarget.select()} />
+      <button type="button" className={styles.quietButton} onClick={() => { if (group.invite) void group.copy(group.invite); }}>Copy link</button>
+      <button type="button" className={styles.quietButton} disabled={group.working} onClick={() => void group.update(true)}>Close link</button>
+    </> : <button type="button" className={styles.quietButton} disabled={locked || group.working}
+      onClick={() => void group.update()}>Share group link</button>}
+    {group.feedback && <span role="status" className={styles.muted}>{group.feedback}</span>}
+  </div>;
   const cartProps = {
-    cart, constraints: session ?? emptyConstraints, busy: locked,
+    cart, constraints: session ?? emptyConstraints, busy: locked, groupControls,
     onRemove: (dishId: string) => updateCart(dishId), onClear: () => updateCart(),
     onQuantity: (dishId: string, quantity: number) => updateCart(dishId, quantity),
   };
@@ -465,7 +478,7 @@ export default function GenieChatClient() {
                     </span>}
                   </header>
                   <ToolTraceList trace={message.trace} live={live} />
-                  {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} city={city} {...previewActions} />
+                  {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} city={city} cartItems={cart?.items} {...previewActions} />
                     : message.orderTracker ? null
                     : message.content ? (message.role === 'assistant'
                       ? <AssistantMessage content={message.content} orderId={placementId(message)} />

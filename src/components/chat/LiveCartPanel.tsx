@@ -1,8 +1,10 @@
 import styles from './chat.module.css';
+import type { ReactNode } from 'react';
 
 export interface CartSnapshot {
+  version?: number;
   restaurant: { id: string; name: string; city: string; open: boolean } | null;
-  items: Array<{ dishId: string; name: string; quantity: number; unitPrice: number; subtotal: number }>;
+  items: Array<{ dishId: string; name: string; quantity: number; unitPrice: number; subtotal: number; addedByName?: string }>;
   total: number;
   budgetCap: number | null;
   etaMinutes: number | null;
@@ -17,13 +19,14 @@ export interface ActiveConstraints {
 const numberFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 export const rupees = (amount: number) => `₹${numberFormat.format(amount)}`;
 
-export default function LiveCartPanel({ cart, constraints, busy, onRemove, onClear, onQuantity }: {
+export default function LiveCartPanel({ cart, constraints, busy, onRemove, onClear, onQuantity, groupControls }: {
   cart: CartSnapshot | null;
   constraints: ActiveConstraints;
   busy: boolean;
   onRemove: (dishId: string) => void;
   onClear: () => void;
   onQuantity: (dishId: string, quantity: number) => void;
+  groupControls?: ReactNode;
 }) {
   const hasItems = Boolean(cart?.items.length);
   const itemCount = cart?.items.reduce((count, item) => count + item.quantity, 0) ?? 0;
@@ -73,6 +76,7 @@ export default function LiveCartPanel({ cart, constraints, busy, onRemove, onCle
               <div>
                 <strong>{item.name}</strong>
                 <span className={`${styles.muted} tabular-nums`}>{item.quantity} × {rupees(item.unitPrice)}</span>
+                {item.addedByName && <span className={styles.groupGuest}>Added by {item.addedByName}</span>}
               </div>
               <div>
                 <strong className="tabular-nums">{rupees(item.subtotal)}</strong>
@@ -101,6 +105,7 @@ export default function LiveCartPanel({ cart, constraints, busy, onRemove, onCle
         <p className={styles.muted}>{hasItems ? 'Review your order before confirming.' : cart ? 'Your cart is empty.' : 'Loading cart…'}</p>
         {hasItems && <button type="button" className={styles.quietButton} onClick={onClear} disabled={busy}>Clear cart</button>}
       </footer>
+      {groupControls}
     </section>
   );
 }

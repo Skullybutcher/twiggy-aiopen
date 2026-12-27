@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/db';
-import { cartItems, carts, confirmations, dishes, profiles, restaurants, orderEvents, orderItems, orders } from '@/db/schema';
+import { cartItems, carts, confirmations, dishes, groupSessions, profiles, restaurants, orderEvents, orderItems, orders } from '@/db/schema';
 import { canCancelOrder, deriveOrderProgress, ORDER_PROGRESSION } from '@/domain/lifecycle';
 import type { OrderStatus } from '@/domain/lifecycle';
 import { budgetCapWarning, checkDishGuardrails, normalizeAllergens, sanitizeCatalogText, tightenEtaLimit } from '@/domain/guardrails';
@@ -375,6 +375,9 @@ export async function placeOrder(userId: string, input: unknown, now = new Date(
         UPDATE ${carts} SET restaurant_id=NULL,budget_cap=NULL,excluded_allergens='{}'::text[],max_eta_minutes=NULL,
           version=version+1,updated_at=${now.toISOString()}::timestamp
         WHERE id IN (SELECT cart_id FROM claimed) AND user_id=${userId} RETURNING id
+      ), closed_groups AS (
+        UPDATE ${groupSessions} SET closed_at=now()
+        WHERE cart_id IN (SELECT id FROM reset) AND closed_at IS NULL RETURNING id
       ) SELECT id FROM placed`);
     if (result.rows.length) {
       await updateTasteMemory(userId);

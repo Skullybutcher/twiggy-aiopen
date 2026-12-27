@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean, check, doublePrecision, index, integer, jsonb, pgTable, real, text,
-  timestamp, unique, uuid,
+  timestamp, unique, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -108,6 +108,7 @@ export const cartItems = pgTable('cart_items', {
   dishId: text('dish_id').notNull().references(() => dishes.id),
   quantity: integer('quantity').notNull(),
   addedBy: uuid('added_by').references(() => users.id),
+  addedByName: text('added_by_name'),
 }, (table) => [
   check('cart_items_quantity_check', sql`${table.quantity} between 1 and 20`),
   unique('cart_items_cart_dish_unique').on(table.cartId, table.dishId),
@@ -173,8 +174,14 @@ export const groupSessions = pgTable('group_sessions', {
   cartId: uuid('cart_id').notNull().references(() => carts.id, { onDelete: 'cascade' }),
   hostId: uuid('host_id').notNull().references(() => users.id),
   shareTokenHash: text('share_token_hash').notNull().unique(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-});
+  restaurantId: text('restaurant_id').references(() => restaurants.id),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull().default(sql`now() + interval '30 minutes'`),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('group_sessions_open_cart_idx').on(table.cartId)
+    .where(sql`${table.closedAt} IS NULL AND ${table.restaurantId} IS NOT NULL`),
+]);
 
 export const chatSessions = pgTable('chat_sessions', {
   id: uuid('id').defaultRandom().primaryKey(),
