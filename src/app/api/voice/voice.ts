@@ -3,9 +3,9 @@ import { assertSameOrigin, authErrorResponse, getSessionUser } from '@/services/
 
 export async function authorizeVoice(request: Request) {
   try {
+    assertSameOrigin(request);
     const user = await getSessionUser(request);
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    assertSameOrigin(request);
     return rateLimit('chat', `voice:${user.userId}`);
   } catch (error) {
     return authErrorResponse(error);

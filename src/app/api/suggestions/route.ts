@@ -9,7 +9,7 @@ export async function GET(request: Request) {
     if (!userId) return Response.json({ error: 'Unauthorized' }, { status: 401, headers });
     const meal = getIstMealSlot();
     const prompts = [
-      { label: meal.label, text: `Kuch light ${meal.label} suggest karo under ₹300` },
+      { label: `Kuch light ${meal.label}`, text: `Kuch light ${meal.label} suggest karo under ₹300` },
       { label: meal.keywords[0], text: `Show me ${meal.keywords[0]} under ₹300` },
     ];
     return Response.json({ ...await getSuggestions(userId), prompts }, { headers });

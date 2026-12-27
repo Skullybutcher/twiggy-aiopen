@@ -25,6 +25,12 @@ export default function DemoButton({ className, errorClassName, disabled }: {
       }
       const result = await response.json() as { redirectTo?: string };
       if (result.redirectTo !== '/chat') throw new Error('Invalid demo response');
+      // A new demo account cannot reuse the previous user's chat session.
+      try {
+        sessionStorage.removeItem('twiggy.genie.session');
+      } catch {
+        // Storage may be disabled. The clean URL still starts a new chat.
+      }
       router.push(result.redirectTo);
       router.refresh();
     } catch {
