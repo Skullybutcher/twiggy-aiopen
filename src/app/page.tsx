@@ -3,8 +3,6 @@ import FoodSilhouettesBackground from '@/components/FoodSilhouettesBackground';
 import GettingStartedSection from '@/components/GettingStartedSection';
 
 export default function Page() {
-  return <>
-    <HomePage heroBackground={<FoodSilhouettesBackground contained />} />
-    <GettingStartedSection />
-  </>;
+  return <HomePage heroBackground={<FoodSilhouettesBackground contained />}
+    beforeFooter={<GettingStartedSection />} />;
 }

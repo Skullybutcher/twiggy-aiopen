@@ -17,7 +17,7 @@ const sessionLabels = {
   error: 'Session check unavailable. You can try logging in.',
 };
 
-export default function HomePage({ heroBackground }: { heroBackground: ReactNode }) {
+export default function HomePage({ heroBackground, beforeFooter }: { heroBackground: ReactNode; beforeFooter: ReactNode }) {
   const [session, setSession] = useState<keyof typeof sessionLabels>('loading');
   useEffect(() => {
     const controller = new AbortController();
@@ -48,6 +48,7 @@ export default function HomePage({ heroBackground }: { heroBackground: ReactNode
       <div className={styles.container}>
         <OrderWalkthrough />
       </div>
+      {beforeFooter}
       <ScrollReveal>
         <footer className={styles.footer}>
           <div className={styles.container}>

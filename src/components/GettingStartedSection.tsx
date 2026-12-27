@@ -73,9 +73,11 @@ export default function GettingStartedSection() {
     let frame = 0;
     function update() {
       frame = 0;
-      const anchor = window.innerHeight * .55;
+      const viewport = window.innerHeight;
       const { top, height } = section.getBoundingClientRect();
-      const progress = Math.min(1, Math.max(0, (window.innerHeight - top) / height));
+      const remaining = document.documentElement.scrollHeight - viewport - window.scrollY;
+      const anchor = remaining <= 2 ? viewport : viewport * .55;
+      const progress = Math.min(1, Math.max(0, (viewport - top) / height));
       if (meter.current) meter.current.style.transform = `scaleX(${progress})`;
       if (top > anchor || top + height < 0) return;
       const current = cards.findLastIndex(card => card.getBoundingClientRect().top <= anchor);
@@ -173,28 +175,30 @@ export default function GettingStartedSection() {
         </aside>
       </div>
       <style>{`
-        #getting-started { width: min(100%, 1160px); margin-inline: auto; padding: 48px clamp(16px, 5vw, 48px) 56px; }
-        #getting-started h2 { font-size: clamp(28px, 4vw, 40px); margin: 0 0 12px; }
-        #getting-started h3 { font-size: 20px; margin: 0; }
-        #getting-started p { color: var(--ink-muted); margin: 8px 0 16px; }
+        #getting-started { width: min(100%, 1160px); margin-inline: auto; padding: 0 var(--space-12) var(--space-16); }
+        #getting-started h2 { font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -.015em; margin: 0 0 12px; }
+        #getting-started h3 { font-size: 16px; line-height: 22px; font-weight: 600; margin: 0; }
+        #getting-started p { color: var(--ink-muted); font-size: 14px; line-height: 20px; margin: 8px 0 12px; }
         #getting-started a { color: var(--ink); }
         .gs-progress { height: 4px; margin-bottom: 20px; border-radius: 8px; overflow: hidden; background: var(--surface-high); }
         .gs-progress span { display: block; height: 100%; background: var(--primary); transform-origin: left; transform: scaleX(0); }
         .gs-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
-        .gs-card { min-width: 0; padding: clamp(14px, 3vw, 24px); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+        .gs-card { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
         .gs-steps { display: grid; gap: 16px; min-width: 0; }
         .gs-dock { position: sticky; top: 18px; }
         .gs-pills, .gs-links, .gs-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
         .gs-pills a, .gs-tabs button, .gs-toolbar button { border: 1px solid var(--border); background: var(--surface-low); color: var(--ink); border-radius: var(--radius-md); padding: 7px 10px; font-size: 13px; }
         .gs-pills a { text-decoration: none; }
         #getting-started .gs-pills [aria-current], .gs-tabs [aria-selected="true"] { background: var(--primary-soft); color: var(--on-primary-soft); border-color: var(--primary); }
-        .gs-links { gap: 8px 14px; font-size: 14px; }
+        .gs-links { gap: 8px 14px; font-size: 13px; line-height: 18px; }
         .gs-client, .gs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 13px; }
         .gs-client select { width: auto; max-width: 100%; min-height: 36px; padding-block: 4px; }
         .gs-toolbar span { overflow-wrap: anywhere; color: var(--ink-muted); }
         #gs-snippet pre { margin: 8px 0 0; padding: 12px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-lowest); color: var(--ink); font-size: 12px; }
         .gs-feedback { min-height: 1.5em; margin-top: 4px; color: var(--ink-muted); font-size: 12px; }
-        @media (max-width: 760px) { .gs-grid { grid-template-columns: minmax(0, 1fr); } .gs-dock { position: static; } }
+        @media (max-width: 1023px) { #getting-started { padding-inline: var(--space-6); } }
+        @media (max-width: 799px) { .gs-grid { grid-template-columns: minmax(0, 1fr); } .gs-dock { position: static; } }
+        @media (max-width: 639px) { #getting-started { padding: 0 var(--space-4) var(--space-8); } }
       `}</style>
     </section>
   );
