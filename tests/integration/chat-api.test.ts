@@ -145,6 +145,13 @@ describe('Genie chat API with the offline provider and real MCP', () => {
     expect(placed.reply).toMatch(/PLACED/);
     expect(placed.reply).toContain('₹343');
     const placedOrderId = placed.data('done').placedOrderId;
+    expect(placed.data('done').orderTracker).toMatchObject({ orderId: placedOrderId, total: 343, restaurantName: 'Chaat Hub 1' });
+    const tracked = await turn(0, { sessionId, message: 'Track my order' });
+    expect(tracked.data('done').orderTracker).toMatchObject({ orderId: placedOrderId, total: 343 });
+    expect(tracked.data('done').toolTrace).toEqual([expect.objectContaining({ tool: 'track_order', status: 'ok' })]);
+    const json = await POST(new Request(base, { method: 'POST', headers: headers(0),
+      body: JSON.stringify({ sessionId, message: "Where’s my order?" }) }));
+    expect(await json.json()).toMatchObject({ orderTracker: { orderId: placedOrderId } });
     expect(placedOrderId).toMatch(/^[0-9a-f-]{36}$/);
     expect(placed.reply).toContain(placedOrderId);
     expect(await countOrders(0)).toBe(1);
@@ -158,11 +165,14 @@ describe('Genie chat API with the offline provider and real MCP', () => {
       dishId: 'D0003', price: 343, memoryReason: expect.stringMatching(/^Because you ordered .+ 1×$/),
     })]);
     const data = await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(0) }));
-    expect(await data.json()).toMatchObject({
+    const history = await data.json();
+    expect(history).toMatchObject({
       session: { sessionId, pendingConfirmation: null },
-      messages: expect.arrayContaining([expect.objectContaining({ role: 'assistant', placedOrderId })]),
       cart: { items: [], total: 0 },
     });
+    expect(history.messages).toContainEqual(expect.objectContaining({
+      role: 'assistant', placedOrderId, orderTracker: expect.objectContaining({ orderId: placedOrderId }),
+    }));
     expect((await GET(new Request(`${base}?sessionId=${sessionId}`, { headers: headers(1) }))).status).toBe(404);
     expect(await getDb().$count(auditLog, and(eq(auditLog.userId, accounts[0].user.id), eq(auditLog.tool, 'place_order')))).toBe(1);
   }, timeout);

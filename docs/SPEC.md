@@ -43,7 +43,7 @@ There are 26 REST method/path contracts across 18 API paths. The separate /mcp t
 | `GET /api/orders` | Either | Lists the caller’s recent orders. |
 | `GET /api/orders/[id]` | Either | Returns an owned order with line items, status, timeline, and remaining ETA. |
 | `POST /api/orders/[id]/cancel` | Either | Cancels an owned `PLACED` or `ACCEPTED` order. A later status yields HTTP 409 with `ORDER_NOT_CANCELLABLE`. |
-| `GET /api/orders/[id]/events` | Either | Server-sent `order` events with the current order and `canCancel`. Checks for changes every three seconds and closes at a terminal state or after up to 50 seconds. |
+| `GET /api/orders/[id]/events` | Either | Server-sent `order` events with the current order and `canCancel`. Chat uses `?format=tracker` for compact `order_status` snapshots. Checks every three seconds, sends keep-alives, and closes at a terminal state or after 50 seconds. |
 | `GET /api/chat` | Session | Optional `sessionId` query parameter. Creates or reloads an owned session and returns `session`, `messages`, and `cart`. |
 | `POST /api/chat` | Session | Optional `sessionId` and `requestId`, with `message` or `action` (`confirm`, `confirm_high_value`, `reject`). Returns a JSON turn with `session`, `text`, `provider`, `model`, `messageId`, `toolTrace`, and applicable cards, approval, or cart data. Use `Accept: text/event-stream` or `stream: true` for SSE. |
 | `GET /api/tokens` | Session | Lists token metadata and recent audit activity. |

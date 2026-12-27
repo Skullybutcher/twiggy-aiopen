@@ -7,8 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { PreviewPayload } from '@/agent/genie';
 import { TwiggyMark } from '@/components/brand/TwiggyMark';
-import { StatusBadge, statusLabels } from '@/components/orders/OrderPresentation';
-import { useOrderEvents } from '@/components/orders/useOrderEvents';
+import LiveOrderTracker from './LiveOrderTracker';
+import type { OrderTracker } from '@/lib/order-tracker';
 import AssistantMessage from './AssistantMessage';
 import DishCards from './DishCards';
 import type { DishCard } from '@/lib/dish-card';
@@ -37,6 +37,7 @@ interface Message {
   fallbackReason?: string;
   preview?: PreviewPayload;
   placedOrderId?: string;
+  orderTracker?: OrderTracker;
 }
 interface SavedMessage extends Omit<Message, 'key' | 'trace'> {
   id: string;
@@ -59,7 +60,7 @@ type EventPayloads = {
   text_delta: { delta: string };
   text_reset: Record<string, never>;
   done: { provider: Provider; model?: string; messageId: string; fallbackReason?: string; placedOrderId?: string;
-    approvalGate?: PreviewPayload; cartSummary?: CartSnapshot; toolTrace: ChatTrace[] };
+    approvalGate?: PreviewPayload; cartSummary?: CartSnapshot; toolTrace: ChatTrace[]; orderTracker?: OrderTracker };
   error: { message: string };
 };
 type ChatEvent = { [Key in keyof EventPayloads]: { type: Key; data: EventPayloads[Key] } }[keyof EventPayloads];
@@ -277,7 +278,8 @@ export default function GenieChatClient() {
             if (event.data.cartSummary) setCart(event.data.cartSummary);
             updateAssistant((entry) => ({
               ...entry, provider: event.data.provider, model: event.data.model, fallbackReason: event.data.fallbackReason,
-              placedOrderId: event.data.placedOrderId, preview: event.data.approvalGate, trace: event.data.toolTrace,
+              placedOrderId: event.data.placedOrderId, orderTracker: event.data.orderTracker,
+              preview: event.data.approvalGate, trace: event.data.toolTrace,
             }));
             break;
           case 'error': streamError = event.data.message; setError(streamError); break;
@@ -373,9 +375,6 @@ export default function GenieChatClient() {
     onQuantity: (dishId: string, quantity: number) => updateCart(dishId, quantity),
   };
   const latestProvider = messages.findLast(({ provider }) => provider !== undefined);
-  const latestPlacement = messages.findLast((message) => placementId(message) !== undefined);
-  const activeOrderId = latestPlacement ? placementId(latestPlacement) ?? null : null;
-  const tracking = useOrderEvents(activeOrderId);
 
   return (
     <section className={styles.workspace} aria-labelledby="chat-title">
@@ -425,23 +424,15 @@ export default function GenieChatClient() {
                   </header>
                   <ToolTraceList trace={message.trace} live={live} />
                   {message.preview ? <PreviewApprovalCard preview={message.preview} pending={pending} city={city} {...previewActions} />
+                    : message.orderTracker ? null
                     : message.content ? (message.role === 'assistant'
                       ? <AssistantMessage content={message.content} orderId={placementId(message)} />
                       : <p className={styles.messageText}>{message.content}</p>)
                     : live ? <p className={styles.muted}>Working on it…</p> : null}
                   {message.uiCards?.length ? <DishCards cards={message.uiCards} cart={cart} disabled={locked}
                     error={dishError} onQuantity={(dish, quantity) => updateCart(dish.dishId, quantity, dish)} /> : null}
-                  {message.key === latestPlacement?.key && activeOrderId && (
-                    <p className={styles.muted} role="status">
-                      {tracking.order ? <>
-                        <StatusBadge status={tracking.order.status} />
-                        {!tracking.terminal && ` · ${tracking.order.etaRemainingMinutes} min remaining`}
-                        {tracking.order.timeline.length > 1 && ` · ${statusLabels[tracking.order.status]}`}
-                        {tracking.connection === 'reconnecting' && ' · Reconnecting'}
-                      </> : tracking.connection === 'reconnecting' ? 'Reconnecting to order tracking' : 'Connecting to order tracking'}
-                      {' · '}<Link href={`/orders/${activeOrderId}`}>View order</Link>
-                    </p>
-                  )}
+                  {message.orderTracker ? <LiveOrderTracker key={message.orderTracker.orderId} initial={message.orderTracker} />
+                    : placementId(message) && <Link href={`/orders/${placementId(message)}`}>View order</Link>}
                 </article>
               );
             })}

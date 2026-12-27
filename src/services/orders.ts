@@ -72,7 +72,8 @@ async function advanceOwnedOrder(userId: string, orderId: string, now: Date, sim
 async function orderView(userId: string, orderId: string, now: Date, simSpeed: number) {
   // One snapshot keeps the returned status and timeline consistent even while
   // another request advances or cancels the order. Deduplicate the joined rows.
-  const rows = await getDb().select({ order: orders, item: orderItems, event: orderEvents }).from(orders)
+  const rows = await getDb().select({ order: orders, item: orderItems, event: orderEvents, restaurantName: restaurants.name }).from(orders)
+    .innerJoin(restaurants, eq(restaurants.id, orders.restaurantId))
     .leftJoin(orderItems, eq(orderItems.orderId, orders.id))
     .leftJoin(orderEvents, eq(orderEvents.orderId, orders.id))
     .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
@@ -92,7 +93,7 @@ async function orderView(userId: string, orderId: string, now: Date, simSpeed: n
   const timeline = [...events.values()].sort((a, b) => a.at.getTime() - b.at.getTime() || rank(a.status) - rank(b.status));
   const progress = deriveOrderProgress({ placedAt: order.placedAt, persistedStatus: status, now, simSpeed });
   return {
-    id: order.id, restaurantId: order.restaurantId, status, total: order.total,
+    id: order.id, restaurantId: order.restaurantId, restaurantName: sanitizeCatalogText(rows[0].restaurantName), status, total: order.total,
     address: order.address, promisedEta: order.promisedEta, placedAt: order.placedAt,
     etaRemainingMinutes: progress.etaRemainingMinutes, items: [...items.values()], timeline,
   };

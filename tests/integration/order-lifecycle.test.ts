@@ -84,6 +84,31 @@ describe('owned order reads and lifecycle cancellation with Neon', () => {
       expect(JSON.parse(chunk.split('data: ')[1])).toMatchObject({ id: orderA, status: 'PLACED', canCancel: true });
     } finally { await reader.cancel(); }
   }, 30000);
+  it('sends a compact owner snapshot and closes on abort or a terminal state', async () => {
+    const id = await makeOrder();
+    const abort = new AbortController();
+    const tracker = (orderId: string, auth: 'session' | 'none' = 'session') => events(new Request(
+      `http://localhost/api/orders/${orderId}/events?format=tracker`,
+      { headers: request(orderId, 'GET', auth).headers, signal: abort.signal },
+    ), context(orderId));
+    expect((await tracker(id, 'none')).status).toBe(401);
+    expect((await tracker(orderB)).status).toBe(404);
+    const response = await tracker(id);
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+    const reader = response.body!.getReader();
+    const frame = new TextDecoder().decode((await reader.read()).value);
+    expect(frame).toContain('event: order_status');
+    expect(JSON.parse(frame.split('data: ')[1])).toMatchObject({
+      orderId: id, status: 'PLACED', restaurantName: 'Chaat Hub 1', total: 343,
+      updatedAt: base.toISOString(), eta: 20, itemsSummary: '1 × Test Dosa',
+    });
+    abort.abort();
+    expect((await reader.read()).done).toBe(true);
+    await cancelOrder(a.user.id, id, base);
+    const closed = await events(request(id, 'GET', 'session'), context(id));
+    expect(await closed.text()).toContain('"status":"CANCELLED"');
+  }, 30000);
   beforeAll(async () => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(base); vi.stubEnv('SIM_SPEED', '1');
     a = await signup(emails[0], 'order-integration-password'); b = await signup(emails[1], 'order-integration-password');

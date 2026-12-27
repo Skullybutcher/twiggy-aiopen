@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, desc, eq, gte, count, sql } from 'drizzle-orm';
+import { orderTracker, trackerSnapshot } from '@/lib/order-tracker';
+import { getOrder } from '@/services/orders';
 import { z } from 'zod';
 import { extractGenieConstraints, previewPayload, runGenieTurn, traceTool, wantsLatestOrder, wantsSuggestions } from '@/agent/genie';
 import type { TraceEvent } from '@/agent/genie';
@@ -49,6 +51,7 @@ const storedTurn = z.object({
   })).max(6),
   preview: previewPayload.optional(),
   placedOrderId: z.uuid().optional(),
+  orderTracker: orderTracker.optional(),
   usage: z.array(z.object({
     provider: z.enum(['gemini', 'groq']),
     model: z.string().optional(),
@@ -199,8 +202,8 @@ async function claimTurn(userId: string, input: TurnInput) {
   return { session, replyId, claimed: claim.rows.length > 0 } as const;
 }
 
-function replyPayload(messageId: string, { provider, model, fallbackReason, placedOrderId, usage, uiCards, preview, cart, trace }: StoredTurn) {
-  return { provider, model, messageId, fallbackReason, placedOrderId, usage, uiCards, approvalGate: preview, cartSummary: cart, toolTrace: trace };
+function replyPayload(messageId: string, { provider, model, fallbackReason, placedOrderId, orderTracker, usage, uiCards, preview, cart, trace }: StoredTurn) {
+  return { provider, model, messageId, fallbackReason, placedOrderId, orderTracker, usage, uiCards, approvalGate: preview, cartSummary: cart, toolTrace: trace };
 }
 
 function emitTool(emit: Emit, entry: TraceEvent | StoredTurn['trace'][number]) {
@@ -279,6 +282,7 @@ async function runClaimedTurn(
   const saved: StoredTurn = { provider: 'fallback', model: 'offline', trace: [] };
   let text = '';
   let streamed = '';
+  let trackedOrderId: string | undefined;
   let state = sessionPayload(session);
   const emitSession = () => { state = sessionPayload(session); emit?.('session', state); };
   const auditTrace = (entry: TraceEvent) => {
@@ -367,7 +371,8 @@ async function runClaimedTurn(
               getProfile(userId).catch(() => null),
               wantsSuggestions(message) ? getSuggestions(userId, session).catch(() => null) : null,
               wantsLatestOrder(message) ? getDb().select({ id: orders.id }).from(orders)
-                .where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt), desc(orders.id)).limit(1)
+                .where(eq(orders.userId, userId))
+                .orderBy(sql`case when ${orders.status} in ('DELIVERED', 'CANCELLED') then 1 else 0 end`, desc(orders.placedAt), desc(orders.id)).limit(1)
                 .catch(() => []) : [],
             ]);
             const turn = await runGenieTurn({
@@ -385,6 +390,7 @@ async function runClaimedTurn(
                 hasDeliveryAddress: Boolean(profile.address),
               } : undefined,
               emitTrace: auditTrace,
+              onTracked: (id) => { trackedOrderId = id; },
               onDishCandidates: (found, input) => {
                 candidates.push(...found);
                 const parsed = filters.safeParse(input ?? {}).data;
@@ -430,6 +436,11 @@ async function runClaimedTurn(
     emit?.('error', { message: saved.error });
   }
 
+  const orderId = saved.placedOrderId ?? trackedOrderId;
+  if (orderId) {
+    // A failed receipt lookup must never change a committed placement into a failed order.
+    saved.orderTracker = await getOrder(userId, orderId).then(trackerSnapshot).catch(() => undefined);
+  }
   const db = getDb();
   await db.batch([
     db.insert(chatMessages).values({ id: replyId, sessionId: session.id, role: 'assistant', content: text, traceJson: saved }),
@@ -494,6 +505,7 @@ export async function GET(request: Request): Promise<Response> {
           ...(turn.success ? {
             provider: turn.data.provider, model: turn.data.model, fallbackReason: turn.data.fallbackReason, preview: turn.data.preview,
             placedOrderId: turn.data.placedOrderId,
+            orderTracker: turn.data.orderTracker,
             uiCards: uiCards?.length ? uiCards : undefined,
           } : {}),
         };

@@ -60,7 +60,8 @@ export function wantsSuggestions(message: string): boolean {
 }
 
 export function wantsLatestOrder(message: string): boolean {
-  return /\border\b.*\bkahan\s+hai\b/i.test(message) && !uuidPattern.test(message);
+  return !uuidPattern.test(message) && (/\border\b.*\bkahan\s+hai\b/i.test(message) ||
+    /^(?:please\s+)?(?:track|where(?:['’]s| is)|(?:check |show )?(?:the )?status of)\s+(?:my |the )?(?:latest |current |active )?order[.!?\s]*$/i.test(message.trim()));
 }
 
 export const unverifiedOrderReply = 'No order has been placed yet. Review the order preview and explicitly confirm to place it.';
@@ -320,6 +321,7 @@ interface TurnOptions {
   emitTrace: (trace: TraceEvent) => void;
   emitCart: (cart: ToolArgs) => void;
   onPreview: (preview: PreviewPayload) => Promise<void>;
+  onTracked?: (orderId: string) => void;
   onDishCandidates?: (candidates: DishCandidate[], input?: ToolArgs) => void;
 }
 
@@ -394,6 +396,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     if (result.ok) {
       if (name === 'add_to_cart' || name === 'view_cart') options.emitCart(result.output);
       if (name === 'preview_order') await options.onPreview(previewPayload.parse(result.output));
+      if (name === 'track_order') options.onTracked?.(z.uuid().parse(result.output.order_id));
     }
     return result;
   }
@@ -472,6 +475,11 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
       : `${explanation} I found no eligible alternatives from open restaurants.`;
   }
 
+  if (wantsLatestOrder(message)) {
+    if (!options.latestOrderId) return { provider: 'fallback', text: 'I couldn’t find an order to track.' };
+    const tracked = await invoke({ tool: 'track_order', args: { order_id: options.latestOrderId } });
+    return { provider: 'fallback', text: summarize('track_order', tracked) };
+  }
   const namedOrder = parseNamedOrder(message);
   if (namedOrder && options.resolveNamedOrder) {
     const finish = (text: string) => ({ provider: 'fallback' as const, text });
