@@ -20,6 +20,26 @@ const sessionLabels = {
 export default function HomePage({ heroBackground, beforeFooter }: { heroBackground: ReactNode; beforeFooter: ReactNode }) {
   const [session, setSession] = useState<keyof typeof sessionLabels>('loading');
   useEffect(() => {
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    function slowPageScroll(event: WheelEvent) {
+      if (motion.matches || event.defaultPrevented || !event.cancelable || event.ctrlKey || event.metaKey || event.shiftKey ||
+          Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      // Let controls and independently scrolling setup panels consume their own wheel events.
+      for (const target of event.composedPath()) {
+        if (!(target instanceof Element) || target === document.body || target === document.documentElement) continue;
+        if (target.matches('input, textarea, select, [role="dialog"]')) return;
+        if (target.scrollHeight > target.clientHeight && /auto|scroll/.test(getComputedStyle(target).overflowY)) return;
+      }
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? window.innerHeight : 1;
+      event.preventDefault();
+      window.scrollBy({ top: event.deltaY * unit * 0.6, behavior: 'instant' });
+    }
+    window.addEventListener('wheel', slowPageScroll, { passive: false });
+    return () => window.removeEventListener('wheel', slowPageScroll);
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     fetch('/api/profile', { cache: 'no-store', signal: controller.signal })
       .then((response) => setSession(response.ok ? 'signed-in' : response.status === 401 ? 'signed-out' : 'error'))

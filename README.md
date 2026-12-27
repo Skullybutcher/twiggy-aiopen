@@ -4,9 +4,9 @@ Twiggy Genie is an AI food ordering app built around a stateless Streamable HTTP
 
 [Production app](https://twiggy-aiopen.vercel.app) · [Streamable HTTP MCP](https://twiggy-aiopen.vercel.app/mcp) · [Architecture](ARCHITECTURE.md) · [Technical specification](docs/SPEC.md)
 
-Historical verification baseline **`79d57b9`** exposes **10 public MCP tools**, including `get_profile`, and eight Genie LLM tools. Phase 3b passed **94/94 focused tests**, typecheck, lint, and build. Its fresh offline eval passed **40/40 with zero constraint violations**, including ten-tool discovery. Phase 1 hidden-trap regressions passed **5/5**. The latest full sequential Neon run was **433/434**, with one `EMPTY_CART` failure in the hours/ETA test that passed in isolation. Its cause remains unresolved. The hosted organizer sample remains **23/25 with zero violations**, with two fixture mismatches detailed below.
+Backend verification baseline **`086f19f`** exposes **10 public MCP tools**, including `get_profile`, and eight Genie LLM tools. Phase 3b passed **94/94 focused tests**, typecheck, lint, and build. Its fresh offline eval passed **40/40 with zero constraint violations**, including ten-tool discovery. Phase 1 hidden-trap regressions passed **5/5**. The latest full sequential Neon run was **433/434**, with one `EMPTY_CART` failure in the hours/ETA test that passed in isolation. Its cause remains unresolved. The hosted organizer sample remains **23/25 with zero violations**, with two fixture mismatches detailed below.
 
-The final audit update passed 62/62 updated unit and MCP tests, typecheck, lint, and build. The committed [offline scorecard](reports/eval-scorecard.md) is refreshed with this update and passed 40/40 with zero violations and verified cleanup. Two earlier attempts finished 39/40 after a 120-second MCP error in concurrent-cart case commerce-07; the final full run passed it. The [hosted scorecard](reports/eval-sample-live-scorecard.md) records the earlier hosted run.
+The final audit update passed 62/62 updated unit and MCP tests, typecheck, lint, and build. The committed [offline scorecard](reports/eval-scorecard.md) was refreshed during the freeze pass on backend baseline `086f19f`, with the pending landing-page scroll and SPEC changes, and passed 40/40 with zero violations and verified cleanup. Two earlier attempts finished 39/40 after a 120-second MCP error in concurrent-cart case commerce-07; the final full run passed it. The [hosted scorecard](reports/eval-sample-live-scorecard.md) records the earlier hosted run.
 
 ## 60-second review
 
@@ -71,7 +71,7 @@ The offline scorecard is refreshed with this final audit update; the hosted scor
 
 | Suite | Success | Violations | Avg tool calls | Avg / p95 latency ms | Actual spend | Paid-tier equivalent | Reply providers |
 | --- | --- | ---: | ---: | --- | --- | --- | --- |
-| Offline guardrails, final audit report | 40/40 (100%) | 0 | 2.70 | 1,975 / 6,337 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
+| Offline guardrails, final audit report | 40/40 (100%) | 0 | 2.70 | 5,899 / 7,627 | $0.00 | $0.0000 | 8 fallback chat intents; other intents use services/MCP |
 | Live organizer baseline | 20/25 (80%) | 0 | 3.00 | 7,513 / 14,053 | $0.00 free tier | $0.0479 measured usage | 16 Gemini / 7 Groq / 2 fallback |
 | Live organizer after fixes | 23/25 (92%) | 0 | 2.76 | 6,848 / 11,363 | $0.00 free tier | $0.0318 measured usage | 23 Gemini / 2 Groq / 0 fallback |
 
