@@ -22,6 +22,7 @@ import styles from './chat.module.css';
 import { useChatVoice } from './useChatVoice';
 import { useGroupCartShare } from './useGroupCartShare';
 import LiveVoiceModal from '../LiveVoiceModal';
+import { isExplicitVoiceConfirmation } from '../liveConfirmation';
 import liveStyles from '../LiveVoiceModal.module.css';
 
 type Provider = 'gemini' | 'groq' | 'fallback';
@@ -407,9 +408,7 @@ export default function GenieChatClient() {
       // Live Mode also sends a confirmation action for short acknowledgements.
       // Check the original transcript before forwarding any approval to the server.
       if (action) {
-        const phrase = text.toLowerCase().replace(/^[\s.,!?]+|[\s.,!?]+$/g, '').replace(/[,\s]+/g, ' ');
-        const explicit = /^(?:confirm order|yes confirm(?: order)?|confirm and place order|(?:yes |please )?place (?:the )?order|(?:(?:okay )?go ahead and |looks good )?place it|order it|book it|(?:haan )?(?:order|place|confirm) kar do)$/;
-        if (!explicit.test(phrase)) {
+        if (!isExplicitVoiceConfirmation(text)) {
           return 'Please say “confirm order” or tap Confirm to approve this preview.';
         }
         return await submitAction(pending.highValuePrompted ? 'confirm_high_value' : 'confirm', true) ?? '';

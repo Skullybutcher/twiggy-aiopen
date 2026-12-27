@@ -18,3 +18,8 @@ export function spokenApproval(transcript: string): ChatAction | undefined {
   }
   if (confirmations.has(phrase)) return 'confirm';
 }
+
+export function isExplicitVoiceConfirmation(transcript: string): boolean {
+  const phrase = transcript.toLowerCase().replace(/^[\s.,!?]+|[\s.,!?]+$/g, '').replace(/[,\s]+/g, ' ');
+  return /^(?:confirm order|yes confirm(?: order)?|confirm and place order|(?:yes |please )?place (?:the )?order|(?:(?:okay )?go ahead and |looks good )?place it|order it|book it|(?:haan )?(?:order|place|confirm) kar do)$/.test(phrase);
+}

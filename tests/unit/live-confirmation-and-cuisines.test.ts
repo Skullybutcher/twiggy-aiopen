@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { spokenApproval } from '@/components/liveConfirmation';
+import { isExplicitVoiceConfirmation, spokenApproval } from '@/components/liveConfirmation';
 import { extractCuisines } from '@/components/restaurants/cuisines';
 
 it('recognizes short English and Hinglish confirmations with Whisper punctuation', () => {
@@ -21,6 +21,14 @@ it('routes explicit cancellation separately', () => {
     expect(spokenApproval(phrase)).toBe('reject');
   }
 });
+
+it.each(['confirm order', 'yes confirm', 'confirm and place order', ' YES, confirm order! ', 'Haan, confirm kar do.'])(
+  'accepts explicit voice confirmation %s', phrase => expect(isExplicitVoiceConfirmation(phrase)).toBe(true),
+);
+
+it.each(['confirm', 'yes', 'haan', 'confirm order and add a coke', 'yes confirm but remove fries', 'maybe confirm order'])(
+  'rejects incomplete or mixed voice confirmation %s', phrase => expect(isExplicitVoiceConfirmation(phrase)).toBe(false),
+);
 
 it('derives sorted, case-insensitive cuisine choices from the full restaurant set', () => {
   const rows = ['  south indian ', 'SOUTH INDIAN', 'Chinese', '  ', 'biryani', 'chinese']

@@ -282,6 +282,7 @@ export function registerTools(server: McpServer): void {
       min_spice: searchFilters.shape.minSpice, max_spice: searchFilters.shape.maxSpice,
       max_eta_minutes: searchFilters.shape.maxEta, exclude_allergens: excludedAllergens,
       limit: z.number().int().min(1).max(20).default(5),
+      cursor: searchFilters.shape.cursor,
     }),
     outputSchema: z.object({
       restaurants: z.array(catalogRestaurant.extend({
@@ -295,6 +296,7 @@ export function registerTools(server: McpServer): void {
       q: args.query, cuisine: args.cuisine, veg: args.veg_only, maxPrice: args.max_price,
       minRating: args.min_rating, maxEta: args.max_eta_minutes, excludeAllergens: args.exclude_allergens, limit: args.limit,
       minSpice: args.min_spice, maxSpice: args.max_spice,
+      cursor: args.cursor,
     });
     return {
       ...result,

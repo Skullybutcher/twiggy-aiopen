@@ -242,6 +242,15 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(Object.keys(genieTools)).not.toContain('place_order');
   }, timeout);
 
+  it('follows search cursors with unchanged filters without repeating the first page', async () => {
+    const filters = { veg_only: true, max_price: 300, limit: 1 };
+    const page = z.object({ restaurants: z.array(z.object({ id: z.string() })).length(1), nextCursor: z.string().nullable() });
+    const first = page.parse(await success(veg.token, 'search_restaurants', filters));
+    expect(first.nextCursor).toBe(first.restaurants[0].id);
+    const next = page.parse(await success(veg.token, 'search_restaurants', { ...filters, cursor: first.nextCursor }));
+    expect(next.restaurants[0].id).not.toBe(first.restaurants[0].id);
+  }, timeout);
+
   it('returns only the authenticated profile guardrails', async () => {
     expect(await success(veg.token, 'get_profile')).toEqual({
       city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budgetCap: 3000,

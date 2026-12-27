@@ -80,7 +80,7 @@ The resulting user has a Bengaluru profile, a non-loginable password sentinel, a
 | Tool | Input | Structured output highlights |
 | --- | --- | --- |
 | `get_profile` | Empty object | Authenticated city, diet, allergens, budgetCap only |
-| `search_restaurants` | Optional `query`, `cuisine`, `veg_only`, `max_price`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`, `exclude_allergens`, `limit` (1–20, default 5) | `restaurants`, up to five `matchingDishes` per restaurant, `excludedCounts`, `nextCursor`. Cursor-based follow-up is available via REST. |
+| `search_restaurants` | Optional `query`, `cuisine`, `veg_only`, `max_price`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`, `exclude_allergens`, `limit` (1–20, default 5), `cursor` (restaurant ID) | `restaurants`, up to five `matchingDishes` per restaurant, `excludedCounts`, `nextCursor`. Send nextCursor as cursor with unchanged filters for MCP follow-up. |
 | `get_menu` | `restaurant_id`, optional `max_price`, `max_spice`, `exclude_allergens` | `restaurant`, `permitted_dishes`, `blocked_dishes` with `reasonCode` and `message` |
 | `add_to_cart` | `dish_id`, `quantity` (0–20), optional `max_total`, `replace_cart`, `max_eta_minutes`, `exclude_allergens` | Updated cart with items, total, `budgetCap`, `etaMinutes`, `excluded_allergens`, `max_eta_minutes`, and warnings |
 | `view_cart` | Empty object | Current cart, with the same schema as `add_to_cart` |
