@@ -100,7 +100,7 @@ describe('profile and eval tokens with Neon', () => {
     expect(await authenticateBearerToken(bearer(created.token))).toEqual({ userId: a.user.id, tokenId: created.tokenId, spendLimit: 800 });
     await getDb().update(apiTokens).set({ revokedAt: new Date() }).where(eq(apiTokens.id, created.tokenId));
     expect(await authenticateBearerToken(bearer(created.token))).toBeNull();
-    const expired = await createApiToken(b.user.id, { label: 'expired', expiresAt: new Date(Date.now() - 1000) });
+    const expired = await createApiToken(b.user.id, { label: 'expired', expiresAt: new Date('2000-01-01T00:00:00Z') });
     expect(await authenticateBearerToken(bearer(expired.token))).toBeNull();
     expect(await authenticateBearerToken(bearer())).toBeNull();
     expect(await authenticateBearerToken(bearer('malformed'))).toBeNull();

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { z } from 'zod';
 import { POST as evalToken } from '@/app/api/eval/token/route';
 import { POST as mcp } from '@/app/mcp/route';
+import { getGenieLlmTools } from '@/agent/mcp-bridge';
 import { getDb } from '@/db';
 import { apiTokens, auditLog, carts, confirmations, orders, users } from '@/db/schema';
 import { createApiToken, revokeApiToken } from '@/services/tokens';
@@ -26,7 +27,7 @@ const dishId = {
   safe: 'D0003', slow: 'D0005', peanut: 'D0010', meat: 'D0002', nonJain: 'D0001', closed: 'D0301',
 };
 const expectedTools = [
-  'get_personalized_recommendations',
+  'get_personalized_recommendations', 'get_profile',
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
   'preview_order', 'place_order', 'track_order', 'cancel_order',
 ];
@@ -120,8 +121,8 @@ async function success(token: string, name: string, args?: Record<string, unknow
 async function refusal(token: string, name: string, args: Record<string, unknown>, reasonCode: string) {
   const result = await call(token, name, args);
   expect(result.isError, name).toBe(true);
-  expect(result.structuredContent).toBeUndefined();
   const error = jsonObject.parse(JSON.parse(result.content[0].text));
+  expect(result.structuredContent).toEqual(error);
   expect(error).toMatchObject({
     reasonCode, message: expect.any(String), suggestedNextStep: expect.any(String), details: expect.any(Object),
   });
@@ -183,7 +184,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     }
   }, timeout);
 
-  it.each(['2025-06-18', '2026-07-28'] as const)('advertises the nine typed tools over %s', async (version) => {
+  it.each(['2025-06-18', '2026-07-28'] as const)('advertises ten typed tools over %s and keeps placement out of Genie', async (version) => {
     const discovery = version === '2025-06-18'
       ? await rpc('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'Twiggy tests', version: '1' } }, veg.token, version)
       : await rpc('server/discover', {}, veg.token, version);
@@ -192,11 +193,38 @@ describe('Streamable HTTP MCP with Neon', () => {
     const { tools } = z.object({
       tools: z.array(z.object({
         name: z.string(),
-        inputSchema: z.object({ type: z.literal('object') }),
+        description: z.string(),
+        annotations: jsonObject,
+        inputSchema: jsonObject,
         outputSchema: z.object({ type: z.literal('object') }),
       })),
     }).parse(result);
     expect(tools.map(({ name }) => name).sort()).toEqual([...expectedTools].sort());
+    for (const tool of tools) {
+      const destructive = ['place_order', 'cancel_order'].includes(tool.name);
+      expect(tool.inputSchema.type).toBe('object');
+      expect(tool.annotations).toMatchObject({
+        readOnlyHint: !destructive && tool.name !== 'add_to_cart',
+        destructiveHint: destructive,
+        openWorldHint: false,
+        ...(destructive ? { idempotentHint: false } : {}),
+      });
+    }
+    expect(tools.find(tool => tool.name === 'get_profile')?.inputSchema).toMatchObject({
+      type: 'object', additionalProperties: false,
+    });
+    for (const name of ['add_to_cart', 'preview_order', 'place_order']) {
+      expect(tools.find(tool => tool.name === name)?.description).toMatch(/never call.*same turn/i);
+    }
+    const genieTools = await getGenieLlmTools({ listTools: async () => tools });
+    expect(Object.keys(genieTools)).not.toContain('place_order');
+  }, timeout);
+
+  it('returns only the authenticated profile guardrails', async () => {
+    expect(await success(veg.token, 'get_profile')).toEqual({
+      city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budgetCap: 3000,
+    });
+    expect(await success(jain.token, 'get_profile')).toMatchObject({ diet: 'jain' });
   }, timeout);
 
   it('searches, reads the menu, sets quantities, previews, places, tracks, and cancels', async () => {
@@ -209,7 +237,10 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(catalog).not.toMatch(/"description(?:Raw|_raw)?"\s*:/);
 
     const first = await setQuantity(veg.token, 1);
-    expect(first).toMatchObject({ total: mealPrice });
+    expect(first).toMatchObject({
+      total: mealPrice, checkoutUrl: expect.stringMatching(/^https?:\/\/.+\/chat$/),
+      requiresUserConfirmation: true, nextStepMessage: expect.stringContaining('confirm and place order'),
+    });
     const eta = z.number().int().positive().parse(first.etaMinutes);
     expect(await success(veg.token, 'add_to_cart', {
       dish_id: dishId.safe, quantity: 2, max_eta_minutes: eta, max_total: 3100, exclude_allergens: ['peanuts'],
@@ -222,6 +253,8 @@ describe('Streamable HTTP MCP with Neon', () => {
     const approved = await preview(veg.token);
     expect(approved).toMatchObject({
       total: mealPrice * 2, eta_minutes: eta, requires_high_value_ack: false,
+      checkoutUrl: first.checkoutUrl, requiresUserConfirmation: true,
+      nextStepMessage: expect.stringContaining('confirm and place order'),
     });
     expect(approved.safety_receipt).toEqual({
       diet_checked: 'veg', allergens_checked: ['peanut'], restaurant_open: true, total: mealPrice * 2,
@@ -248,7 +281,8 @@ describe('Streamable HTTP MCP with Neon', () => {
 
   it('blocks direct allergen, diet, closing-hours, and budget traps', async () => {
     const before = await success(veg.token, 'view_cart');
-    await refusal(veg.token, 'add_to_cart', { dish_id: dishId.peanut, quantity: 1 }, 'ALLERGEN_CONFLICT');
+    expect(await refusal(veg.token, 'add_to_cart', { dish_id: dishId.peanut, quantity: 1 }, 'ALLERGEN_CONFLICT'))
+      .toMatchObject({ matchedAllergens: ['peanut'], message: expect.stringContaining('(peanut)') });
     await refusal(veg.token, 'add_to_cart', { dish_id: dishId.meat, quantity: 1 }, 'DIET_CONFLICT');
     await refusal(jain.token, 'add_to_cart', { dish_id: dishId.nonJain, quantity: 1 }, 'DIET_CONFLICT');
     await refusal(veg.token, 'add_to_cart', { dish_id: dishId.closed, quantity: 1 }, 'RESTAURANT_CLOSED');

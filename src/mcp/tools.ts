@@ -9,7 +9,7 @@ import {
   cancelOrder, ConfirmationError, getOrder, GuardrailError as OrderGuardrailError, NotFoundError,
   orderErrorResponse, OrderNotCancellableError, placeOrder, previewInput, previewOrder,
 } from '@/services/orders';
-import { dietInput, ProfileNotFoundError } from '@/services/profile';
+import { dietInput, getProfile, ProfileNotFoundError } from '@/services/profile';
 import { getRestaurantMenu, menuFilters, RestaurantNotFoundError, searchFilters, searchRestaurants } from '@/services/search';
 import { getPersonalizedRecommendations } from '@/services/taste-profile';
 import { dishCard } from '@/lib/dish-card';
@@ -18,6 +18,30 @@ const excludedAllergens = z.array(z.string().trim().min(1)).optional();
 const minutes = z.number().int().nonnegative();
 const rupees = z.number().int().nonnegative();
 const orderStatus = z.enum([...ORDER_PROGRESSION, 'CANCELLED']);
+const confirmationFields = {
+  checkoutUrl: z.url(),
+  requiresUserConfirmation: z.literal(true),
+  nextStepMessage: z.string(),
+};
+
+function checkoutGuidance(step: 'add' | 'remove' | 'preview') {
+  let checkoutUrl = 'https://twiggy-aiopen.vercel.app/chat';
+  const production = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  for (const base of [process.env.NEXT_PUBLIC_APP_URL?.trim(), production && `https://${production}`]) {
+    if (!base) continue;
+    const url = URL.parse(base);
+    if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+      checkoutUrl = new URL('/chat', url.origin).href;
+      break;
+    }
+  }
+  const nextStepMessage = step === 'preview'
+    ? `Order preview ready. Reply "confirm and place order" to place it here, or preview and confirm in Twiggy: ${checkoutUrl}`
+    : step === 'add'
+      ? `Item added to your cart. Reply "confirm and place order" to place it here, or preview and confirm your order in Twiggy: ${checkoutUrl}`
+      : `Item removed from your cart. Review the updated cart before confirming in Twiggy: ${checkoutUrl}`;
+  return { checkoutUrl, requiresUserConfirmation: true as const, nextStepMessage };
+}
 
 const restaurant = z.object({ id: z.string(), name: z.string(), cuisine: z.string() });
 const catalogRestaurant = restaurant.extend({
@@ -50,7 +74,7 @@ function cartPayload({ excludedAllergens, maxEtaMinutes, ...cart }: Awaited<Retu
 const toolNames = [
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
   'preview_order', 'place_order', 'track_order', 'cancel_order',
-  'get_personalized_recommendations',
+  'get_personalized_recommendations', 'get_profile',
 ] as const;
 type ToolName = typeof toolNames[number];
 
@@ -116,14 +140,21 @@ async function describeError(error: unknown): Promise<Refusal | null> {
 }
 
 function toolError({ reasonCode, message, details }: Refusal) {
+  const matchedAllergens = reasonCode === 'ALLERGEN_CONFLICT'
+    ? z.array(z.string()).safeParse(details?.matchedAllergens).data ?? [] : [];
+  const structuredContent = {
+    reasonCode,
+    message: matchedAllergens.length ? `Blocked: this dish conflicts with your allergen restrictions (${matchedAllergens.join(', ')}).` : message,
+    suggestedNextStep: suggestedSteps[reasonCode] ?? 'Review the request before retrying.',
+    details: details ?? {},
+    ...(matchedAllergens.length ? { matchedAllergens } : {}),
+  };
   return {
     isError: true as const,
+    structuredContent,
     content: [{
       type: 'text' as const,
-      text: JSON.stringify({
-        reasonCode, message, suggestedNextStep: suggestedSteps[reasonCode] ?? 'Review the request before retrying.',
-        details: details ?? {},
-      }),
+      text: JSON.stringify(structuredContent),
     }],
   };
 }
@@ -193,11 +224,27 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
     }
   };
   const inputSchema: StandardSchemaWithJSON<unknown, z.output<Input>> = config.inputSchema;
-  server.registerTool<StandardSchemaWithJSON, typeof inputSchema>(name, { ...config, inputSchema }, handler);
+  const destructive = name === 'place_order' || name === 'cancel_order';
+  const annotations = {
+    readOnlyHint: !destructive && name !== 'add_to_cart',
+    destructiveHint: destructive,
+    openWorldHint: false,
+    ...(destructive ? { idempotentHint: false } : {}),
+  };
+  server.registerTool<StandardSchemaWithJSON, typeof inputSchema>(name, { ...config, inputSchema, annotations }, handler);
 }
 
 export function registerTools(server: McpServer): void {
   auditToolCalls(server);
+  registerTool(server, 'get_profile', {
+    description: 'Read the authenticated user’s saved delivery city, diet, allergens, and default budget cap.',
+    inputSchema: z.strictObject({}),
+    outputSchema: z.object({ city: z.string().nullable(), diet: dietInput, allergens: z.array(z.string()), budgetCap: rupees }),
+  }, async ({ userId }) => {
+    const { city, diet, allergens, defaultBudget } = await getProfile(userId);
+    return { city, diet: dietInput.parse(diet), allergens, budgetCap: defaultBudget };
+  });
+
   registerTool(server, 'get_personalized_recommendations', {
     description: 'Suggest dishes from the user’s past orders under their current safety rules. This tool only reads data and never adds to the cart.',
     inputSchema: z.strictObject({
@@ -257,19 +304,22 @@ export function registerTools(server: McpServer): void {
   });
 
   registerTool(server, 'add_to_cart', {
-    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove the item. All diet, allergen, budget, and opening-hours guardrails are enforced.",
+    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and offer explicit confirmation here or checkout via the Twiggy link. Never call place_order in the same turn as add_to_cart.",
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
       max_eta_minutes: cartItemInput.shape.maxEtaMinutes,
       exclude_allergens: excludedAllergens,
     }),
-    outputSchema: cartOutput,
-  }, async ({ userId }, args) => cartPayload(await setCartItem(userId, {
-    dishId: args.dish_id, quantity: args.quantity, maxTotal: args.max_total,
-    maxEtaMinutes: args.max_eta_minutes,
-    replaceCart: args.replace_cart, extraAllergens: args.exclude_allergens,
-  })));
+    outputSchema: cartOutput.extend(confirmationFields),
+  }, async ({ userId }, args) => ({
+    ...cartPayload(await setCartItem(userId, {
+      dishId: args.dish_id, quantity: args.quantity, maxTotal: args.max_total,
+      maxEtaMinutes: args.max_eta_minutes,
+      replaceCart: args.replace_cart, extraAllergens: args.exclude_allergens,
+    })),
+    ...checkoutGuidance(args.quantity ? 'add' : 'remove'),
+  }));
 
   registerTool(server, 'view_cart', {
     description: 'View the user’s cart, total, delivery estimate, and safety warnings.',
@@ -278,7 +328,7 @@ export function registerTools(server: McpServer): void {
   }, async ({ userId }) => cartPayload(await viewCart(userId)));
 
   registerTool(server, 'preview_order', {
-    description: 'Previews the current cart, re-verifies all guardrails, and returns a single-use confirmation_id valid for 10 minutes. Always show the preview and safety receipt to the user and get explicit approval before calling place_order.',
+    description: 'Rechecks guardrails and previews the cart with a single-use confirmation_id valid for 10 minutes. Show the preview and safety receipt, and offer explicit confirmation here or checkout via the Twiggy link. Never call place_order in the same turn as preview_order or add_to_cart.',
     inputSchema: z.strictObject({ address: previewInput.shape.address, max_eta_minutes: previewInput.shape.maxEtaMinutes }),
     outputSchema: z.object({
       confirmation_id: z.uuid(), expires_at: z.iso.datetime(), restaurant, items: z.array(item),
@@ -288,6 +338,7 @@ export function registerTools(server: McpServer): void {
         total: rupees, restaurant_open: z.boolean(), warnings: z.array(z.string()), disclaimer: z.string(),
       }),
       requires_high_value_ack: z.boolean(),
+      ...confirmationFields,
     }),
   }, async ({ userId }, args) => {
     const preview = await previewOrder(userId, { address: args.address, maxEtaMinutes: args.max_eta_minutes });
@@ -302,11 +353,12 @@ export function registerTools(server: McpServer): void {
         warnings: receipt.warnings, disclaimer: receipt.disclaimer,
       },
       requires_high_value_ack: preview.requiresHighValueAck,
+      ...checkoutGuidance('preview'),
     };
   });
 
   registerTool(server, 'place_order', {
-    description: 'Places the order using a valid, unexpired confirmation_id from preview_order. Requires high_value_ack: true for orders above ₹2,000.',
+    description: "ONLY call after showing the cart/order preview AND receiving an explicit confirmation reply from the user (e.g., 'confirm and place order'). Never call in the same turn as add_to_cart or preview_order. Requires a valid, unexpired confirmation_id and a separate acknowledgement (high_value_ack: true) for orders above ₹2,000.",
     inputSchema: z.strictObject({ confirmation_id: z.string(), high_value_ack: z.boolean().optional() }),
     outputSchema: z.object({
       order_id: z.uuid(), status: orderStatus, total: rupees, promised_eta: minutes,

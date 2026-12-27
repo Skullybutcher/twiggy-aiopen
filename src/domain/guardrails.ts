@@ -123,8 +123,9 @@ export function checkDishGuardrails(input: DishGuardrailsInput): GuardrailResult
   }
   const dishAllergens = new Set(normalizeAllergens(dish.allergens ?? []));
   if (dish.vegType === 'egg') dishAllergens.add('egg');
-  if (restrictions.some((allergen) => dishAllergens.has(allergen))) {
-    return refuse('ALLERGEN_CONFLICT', 'This dish contains an allergen you need to avoid.');
+  const matchedAllergens = restrictions.filter((allergen) => dishAllergens.has(allergen));
+  if (matchedAllergens.length) {
+    return refuse('ALLERGEN_CONFLICT', 'This dish contains an allergen you need to avoid.', { matchedAllergens });
   }
 
   const dietAllowed = user.diet === 'nonveg' ||
