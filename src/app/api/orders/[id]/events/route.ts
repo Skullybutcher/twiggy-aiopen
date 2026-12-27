@@ -55,7 +55,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         if (terminal()) close();
         else {
           deadline = setTimeout(close, 50000);
-          heartbeat = setInterval(() => controller.enqueue(encoder.encode(': ping\n\n')), 15000);
+          heartbeat = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(': ping\n\n'));
+            } catch {
+              cleanup();
+            }
+          }, 15000);
           poll = setTimeout(tick, 3000);
         }
       },

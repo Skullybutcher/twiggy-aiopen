@@ -984,7 +984,7 @@ async function main() {
     const user = await account();
     const discovered = await rpc(user, 'tools/list', {});
     const tools = records(discovered.tools);
-    const names = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order', 'get_personalized_recommendations'];
+    const names = ['get_profile', 'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order', 'get_personalized_recommendations'];
     check(tools.length === names.length && names.every((name) => tools.some((tool) => tool.name === name && tool.inputSchema && tool.outputSchema)), 'MCP discovery omitted exact tool names or schemas');
     const search = await success(user, 'search_restaurants', { query: source.name, limit: 20 });
     check(records(search.restaurants).some(({ id }) => id === source.id), 'Search did not exercise the injected catalogue row');

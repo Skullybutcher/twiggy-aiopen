@@ -165,7 +165,7 @@ npm run eval:sample:live
 
 Tests and evaluation use a running Neon database with the competition catalogue seeded. Offline evaluation clears both model keys and generates the [scorecard](reports/eval-scorecard.md) and [JSON results](reports/eval-results.json). When you supply `--base-url`, set `EVAL_DATABASE_URL` if the deployment uses a different database. The runner checks that the cleanup database owns the provisioned token before it starts the intents.
 
-**Reproduction caveat.** The current runner’s `security-01` assertion still expects the earlier nine-tool list. It can fail against the ten-tool server. The recorded 40/40 score predates that change. The sequential test command avoids overlapping catalogue fixtures and retries only timeouts and connection errors.
+The sequential test command avoids overlapping catalogue fixtures and retries only timeouts and connection errors.
 
 ## What broke and how we fixed it
 

@@ -403,11 +403,17 @@ export default function GenieChatClient() {
   const latestReply = messages.findLast(({ role, provider }) => role === 'assistant' && provider);
   async function liveTurn(text: string, action?: ChatAction) {
     if (activePreview && pending) {
-      const phrase = text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/[,\s]+/g, ' ');
-      if (/^(?:confirm|confirm order|place order|place it|yes confirm|haan order kar do)$/.test(phrase)) {
-        action = pending.highValuePrompted ? 'confirm_high_value' : 'confirm';
-      } else if (/^(?:cancel|no|nahi)$/.test(phrase)) action = 'reject';
-      if (action) return await submitAction(action, true) ?? '';
+      if (action === 'reject') return await submitAction('reject', true) ?? '';
+      // Live Mode also sends a confirmation action for short acknowledgements.
+      // Check the original transcript before forwarding any approval to the server.
+      if (action) {
+        const phrase = text.toLowerCase().replace(/^[\s.,!?]+|[\s.,!?]+$/g, '').replace(/[,\s]+/g, ' ');
+        const explicit = /^(?:confirm order|yes confirm(?: order)?|confirm and place order|(?:yes |please )?place (?:the )?order|(?:(?:okay )?go ahead and |looks good )?place it|order it|book it|(?:haan )?(?:order|place|confirm) kar do)$/;
+        if (!explicit.test(phrase)) {
+          return 'Please say “confirm order” or tap Confirm to approve this preview.';
+        }
+        return await submitAction(pending.highValuePrompted ? 'confirm_high_value' : 'confirm', true) ?? '';
+      }
     }
     return await submitMessage(text, true) ?? '';
   }
