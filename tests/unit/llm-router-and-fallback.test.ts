@@ -1,5 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractGenieConstraints, parseFallbackIntent, runGenieTurn, unverifiedOrderReply } from '@/agent/genie';
+import { getIstMealSlot } from '@/domain/meal-slot';
+
+it('switches meal slots at IST boundaries regardless of host timezone', () => {
+  const slot = (time: string) => getIstMealSlot(new Date(`2026-12-21T${time}:00+05:30`)).slot;
+  expect(['05:59', '06:00', '10:59', '11:00', '15:59', '16:00', '18:59', '19:00', '22:59', '23:00'].map(slot))
+    .toEqual(['late_night', 'breakfast', 'breakfast', 'lunch', 'lunch', 'evening_snacks', 'evening_snacks', 'dinner', 'dinner', 'late_night']);
+});
+
+it('keeps Hinglish food requests searchable and preserves restrictions', () => {
+  expect(parseFallbackIntent('kuch spicy veg mangwa do under 300')).toMatchObject({
+    tool: 'search_restaurants', args: { query: 'spicy', veg_only: true, max_price: 300 },
+  });
+  expect(parseFallbackIntent('Kuch light lunch suggest karo under ₹300')?.args.max_price).toBe(300);
+  expect(extractGenieConstraints('bina peanut wala').excludedAllergens).toEqual(['peanut']);
+  expect(extractGenieConstraints('dairy ke bina chahiye').excludedAllergens).toEqual(['dairy']);
+});
+
+it('recognizes Hinglish tracking and item requests without granting approval', () => {
+  const id = '12345678-1234-4234-9234-123456789abc';
+  for (const text of ['order kahan pahuncha?', 'track karo']) {
+    expect(parseFallbackIntent(text, id)).toEqual({ tool: 'track_order', args: { order_id: id } });
+  }
+  for (const text of ['D0003 bhej do', 'D0003 chahiye', 'D0003 order kar do']) {
+    expect(parseFallbackIntent(text)?.tool).toBe('add_to_cart');
+  }
+  expect(parseFallbackIntent('mera usual order kar do')?.tool).toBe('get_personalized_recommendations');
+});
 import { generateGenieStep, isRetryableOrFailoverError, routeLlm } from '@/agent/llm-router';
 import { genieToolNames, getGenieLlmTools, injectConstraints } from '@/agent/mcp-bridge';
 

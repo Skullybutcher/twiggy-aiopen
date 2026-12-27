@@ -378,6 +378,32 @@
   flex: none;
 }
 
+.voiceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voiceRow button, .mic {
+  flex: none;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface-high);
+}
+
+.voiceRow button[aria-pressed="true"], .mic[aria-pressed="true"] {
+  color: var(--on-success-soft);
+  background: var(--success-soft);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mic[aria-pressed="true"] { animation: listening 1s ease-in-out infinite alternate; }
+  @keyframes listening { to { opacity: 0.65; } }
+}
+
 .composerHint {
   margin: 0;
   color: var(--ink-muted);

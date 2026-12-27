@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { classifyApprovalIntent, extractSessionConstraints } from '@/domain/approval';
 import type { SessionConstraints } from '@/domain/approval';
 import { normalizeAllergens, tightenEtaLimit } from '@/domain/guardrails';
+import { getIstMealSlot } from '@/domain/meal-slot';
 import { dishCard } from '@/lib/dish-card';
 import type { DishCandidate } from '@/lib/dish-card';
 import type { getSuggestions } from '@/services/suggestions';
@@ -22,7 +23,7 @@ export const genieSystemPrompt = [
   'Only server approval can place orders. Never claim an order is placed without a successful placement result.',
   'Respect all dietary, allergen, budget, city and ETA refusals. Do not route around them.',
   'Use exclude_allergens for the catalogue’s supported allergens: dairy, egg, gluten, peanut, shellfish, soy and tree_nut (or known aliases). Treat other exclusions as preferences without promising that the catalogue verifies them.',
-  'Understand common Hinglish requests such as teekha, bina peanut, 30 minute ke andar, veg dikhao, mera order kahan hai, and cancel kar do. Reply clearly in the user’s language or English, using the same tools and explicit approval rules.',
+  'Understand Hinglish such as kuch spicy veg mangwa do under 300, mera usual order kar do, order kahan pahuncha, bina peanut wala and veg dikhao. Reply in concise natural Hinglish when the user writes in Hinglish. Preserve dish names, ₹ prices, tool names, guardrail reasons and explicit approval rules.',
   'Past-order suggestions are read-only catalogue data. Offer them for usual, reorder, or suggestion requests. Confirm what the user wants before changing the cart unless they explicitly requested a change.',
   'For personal recommendations, call get_personalized_recommendations. If it returns no eligible dishes, use ordinary discovery.',
   'When discovery or recommendations return dishes, the UI renders interactive dish cards automatically. Reply with a brief one- or two-sentence introduction. Do not repeat the dish list, prices, or bullet points.',
@@ -42,12 +43,18 @@ const toolInput = z.record(z.string(), z.unknown());
 
 export function normalizeHinglishRequest(message: string): string {
   return message
+    .replace(/\bmera\s+usual\s+order\s+kar\s+do\b/gi, 'order my usual')
+    .replace(/\b(?:mera\s+)?order\s+kahan\s+pahuncha\b|\btrack\s+karo\b/gi, 'track my order')
+    .replace(/\b(D\d{4})\s+(?:mangwa do|order kar do|bhej do|chahiye)\b/gi, 'add $1')
+    .replace(/\b(?:mangwa do|order kar do|bhej do|chahiye|suggest karo|kuch)\b/gi, ' ')
     .replace(/\b(?:teekha|tikha|teekhi)\b/gi, 'spicy')
+    .replace(/\b((?:tree nuts?|peanut butter|[a-z]+))\s+ke\s+bina\b/gi, 'without $1')
+    .replace(/\bwala\b/gi, ',')
     .replace(/\bbina\s+/gi, 'without ')
     .replace(/\b(\d+)\s*(?:minutes?|mins?)\s+ke\s+andar\b/gi, 'within $1 minutes')
     .replace(/\b(\d+)\s*(?:rupaye|rupees|rs\.?)\s*(?:ke\s+andar\b)?/gi, 'under $1')
     .replace(/\brs\.?\s*(\d+)(?:\s+ke\s+andar\b)?/gi, 'under $1')
-    .replace(/\bunder\s+under\s+/gi, 'under ');
+    .replace(/\bunder\s+under\s+/gi, 'under ').replace(/[ \t]+/g, ' ').trim();
 }
 
 export function extractGenieConstraints(message: string): SessionConstraints {
@@ -60,6 +67,7 @@ export function wantsSuggestions(message: string): boolean {
 }
 
 export function wantsLatestOrder(message: string): boolean {
+  message = normalizeHinglishRequest(message);
   return !uuidPattern.test(message) && (/\border\b.*\bkahan\s+hai\b/i.test(message) ||
     /^(?:please\s+)?(?:track|where(?:['’]s| is)|(?:check |show )?(?:the )?status of)\s+(?:my |the )?(?:latest |current |active )?order[.!?\s]*$/i.test(message.trim()));
 }
@@ -142,15 +150,23 @@ export function parseFallbackIntent(message: string, latestOrderId?: string): Pr
   }
   if (/^(?:view (?:my |the )?|show (?:my |the )?)?cart[.!]?$/i.test(text)) return { tool: 'view_cart', args: {} };
   if (/^(?:preview|checkout)\b/i.test(text)) return { tool: 'preview_order', args: {} };
+  if (/^order my usual[.!?]*$/i.test(text) || /^(?:kuch\s+)?suggest karo[.!?]*$/i.test(message.trim())) {
+    return { tool: 'get_personalized_recommendations', args: { limit: 5 } };
+  }
   if (/\b(?:usual|reorder)\b/i.test(text)) return null;
+  if (/^without\b/i.test(text) && /\b(?:bina|ke bina)\b/i.test(message)) {
+    const { excludedAllergens } = extractGenieConstraints(message);
+    return excludedAllergens.length ? { tool: 'search_restaurants', args: { exclude_allergens: excludedAllergens } } : null;
+  }
   if (!text || classifyApprovalIntent(text) !== 'other' ||
       /^(?:no|without|allergic|maybe|hi|hey|hello|thanks|how|why|can|could|would|yes|add|set|remove|track|status|cancel|menu|what(?:'s| is) my|what are my)\b/i.test(text)) return null;
   const vegetarian = /\bveg(?:etarian)?\b/i.test(text) && !/\bnon[-\s]?veg(?:etarian)?\b/i.test(text);
-  const hinglishVeg = /\bveg\b/i.test(text) && /\bdikhao\b/i.test(text) && vegetarian;
+  const hinglishVeg = /\bveg\b/i.test(text) && /\b(?:dikhao|mangwa do|chahiye|bhej do|suggest karo|order kar do)\b/i.test(message) && vegetarian;
   const { maxEtaMinutes, excludedAllergens } = extractGenieConstraints(message);
   const query = text.replace(/^(?:search(?: for)?|find|browse|order|show(?: me)?|suggest(?: me)?|recommend(?: me)?|i want|i'd like)\s*/i, '')
     .replace(etaPattern, '').replace(budgetPattern, '')
     .replace(/\bdikhao\b/gi, '').replace(hinglishVeg ? /\bveg\b/gi : /$^/, '')
+    .replace(/^light (?:breakfast|lunch|evening snacks|dinner|late-night bite)\b/i, '')
     .split(/[,;]|\b(?:no|without|allergic to)\b/i, 1)[0]
     .replace(/\bthat arrives\s*$/i, '').replace(/^(?:(?:veg(?:etarian)?\s+)?(?:dishes|food|options)|veg(?:etarian)?)\s*$/i, '')
     .replace(/^(?:some|something)\b\s*/i, '').replace(/[.!?]+$/, '').trim().slice(0, 120);
@@ -495,7 +511,8 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     return finish(preview.ok ? summarize('preview_order', preview) : 'The item was added, but I couldn’t prepare a preview. ' + preview.message);
   }
 
-  if (options.onDishCandidates && /^\s*(?:what should (?:i|we) eat|(?:order|show|suggest) (?:my|our) usual|(?:suggest|recommend) (?:something|a dish)(?: for me)?)[.!?]*\s*$/i.test(message)) {
+  const meal = getIstMealSlot();
+  if (options.onDishCandidates && /^\s*(?:what should (?:i|we) eat|(?:order|show|suggest) (?:my|our) usual|kuch suggest karo|(?:suggest|recommend) (?:something|a dish)(?: for me)?)[.!?]*\s*$/i.test(message)) {
     const recommendations = await run('get_personalized_recommendations', { limit: 5 });
     if (recommendations.ok && dishCandidates('get_personalized_recommendations', recommendations.output).length) {
       return { provider: 'fallback', text: summarize('get_personalized_recommendations', recommendations) };
@@ -576,7 +593,7 @@ export async function runGenieTurn(options: TurnOptions): Promise<{
     profile: options.profile, constraints, suggestions: options.suggestions, latestOrderId: options.latestOrderId,
     cart: initialCart.ok ? initialCart.output : null,
   }).slice(0, 8000);
-  const system = `${genieSystemPrompt}\nCurrent cart and chat restrictions, for reference: ${context}`;
+  const system = `${genieSystemPrompt}\nCurrent IST meal: ${meal.label}. For open-ended requests, prefer verified options such as ${meal.keywords.join(', ')} when available and allowed.\nCurrent cart and chat restrictions, for reference: ${context}`;
   let last: { name: GenieTool; result: McpResult } | undefined;
   let provider: Exclude<GenieProvider, 'fallback'> = 'gemini';
   let stage: ProviderStage = 'primary';

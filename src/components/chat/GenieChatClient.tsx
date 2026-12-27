@@ -19,6 +19,7 @@ import type { ChatAction, PendingConfirmation } from './PreviewApprovalCard';
 import ToolTraceList from './ToolTraceList';
 import type { ChatTrace } from './ToolTraceList';
 import styles from './chat.module.css';
+import { useChatVoice } from './useChatVoice';
 
 type Provider = 'gemini' | 'groq' | 'fallback';
 type Busy = 'starting' | 'turn' | 'cart';
@@ -157,19 +158,24 @@ export default function GenieChatClient() {
   const [cart, setCart] = useState<CartSnapshot | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [usual, setUsual] = useState<Array<{ dishId: string; dishName: string; price: number }>>([]);
+  const [mealPrompts, setMealPrompts] = useState<Array<{ label: string; text: string }>>([]);
   useEffect(() => {
     if (!session) return;
     const controller = new AbortController();
     fetch('/api/suggestions', { cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
         if (response.ok) {
-          const result = await response.json() as { suggestions: Array<{ dishId: string; dishName: string; price: number }> };
-          if (!controller.signal.aborted) setUsual(result.suggestions);
+          const result = await response.json() as { suggestions: typeof usual; prompts: typeof mealPrompts };
+          if (!controller.signal.aborted) {
+            setUsual(result.suggestions);
+            setMealPrompts(result.prompts ?? []);
+          }
         }
       }).catch(() => {});
     return () => controller.abort();
   }, [session?.sessionId]);
   const [draft, setDraft] = useState('');
+  const voice = useChatVoice(setDraft);
   const [busy, setBusy] = useState<Busy | null>('starting');
   const [error, setError] = useState('');
   const [dishError, setDishError] = useState<{ dishId: string; message: string } | null>(null);
@@ -239,6 +245,7 @@ export default function GenieChatClient() {
     const assistantKey = `assistant-${turn.requestId}`;
     const label = 'message' in turn ? turn.message : actionText[turn.action];
     let streamError: string | undefined;
+    let replyText = '';
     setRetry(null);
     setStreamKey(assistantKey);
     pinned.current = true;
@@ -272,8 +279,11 @@ export default function GenieChatClient() {
             break;
           }
           case 'ui_cards': updateAssistant((entry) => ({ ...entry, uiCards: event.data.items })); break;
-          case 'text_reset': updateAssistant((entry) => ({ ...entry, content: '' })); break;
-          case 'text_delta': updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.delta })); break;
+          case 'text_reset': replyText = ''; updateAssistant((entry) => ({ ...entry, content: '' })); break;
+          case 'text_delta':
+            replyText += event.data.delta;
+            updateAssistant((entry) => ({ ...entry, content: entry.content + event.data.delta }));
+            break;
           case 'done':
             if (event.data.cartSummary) setCart(event.data.cartSummary);
             updateAssistant((entry) => ({
@@ -285,6 +295,7 @@ export default function GenieChatClient() {
           case 'error': streamError = event.data.message; setError(streamError); break;
         }
       });
+      if (!streamError && !signal.aborted) voice.speak(replyText);
       return !streamError;
     } catch (cause) {
       if (signal.aborted) return false;
@@ -365,7 +376,7 @@ export default function GenieChatClient() {
     submitMessage(draft);
   }
 
-  const locked = busy !== null || !session;
+  const locked = busy !== null || !session || voice.listening;
   const pending = session?.pendingConfirmation ?? null;
   const inlinePreview = pending && messages.some(({ preview }) => preview?.confirmation_id === pending.confirmationId);
   const previewActions = { busy: locked, onAction: submitAction, onPreview: () => submitMessage('Preview my order') };
@@ -390,7 +401,7 @@ export default function GenieChatClient() {
               <button type="button" className={`${styles.quietButton} ${styles.mobileCart}`} onClick={() => cartDialog.current?.showModal()}>
                 View cart <span className="tabular-nums">{rupees(cart?.total ?? 0)}</span>
               </button>
-              <button type="button" className={styles.quietButton} disabled={busy === 'starting' || busy === 'cart'} onClick={() => {
+              <button type="button" className={styles.quietButton} disabled={busy === 'starting' || busy === 'cart' || voice.listening} onClick={() => {
                 work.current?.abort();
                 work.current = null;
                 setStreamKey(null);
@@ -454,19 +465,27 @@ export default function GenieChatClient() {
                 onClick={() => startWork('starting', (signal) => load(rememberedSession(), signal))}>Reload chat</button>}
             </div>}
             <ul className={styles.promptList} aria-label="Things to try">
-              {prompts.map(({ label, text }) => <li key={text}>
+              {[...mealPrompts, ...prompts].map(({ label, text }) => <li key={text}>
                 <button type="button" onClick={() => submitMessage(text)} disabled={locked} title={text}>{label}</button>
               </li>)}
             </ul>
             <label className={styles.srOnly} htmlFor="genie-message">Message Genie</label>
             <div className={styles.composerInput}>
+              {voice.supported && <button type="button" className={styles.mic} aria-pressed={voice.listening}
+                aria-label={voice.listening ? 'Stop listening' : 'Start voice input'} disabled={locked && !voice.listening}
+                onClick={voice.toggleMic}>{voice.listening ? 'Stop' : 'Mic'}</button>}
               <textarea id="genie-message" rows={2} maxLength={2000} value={draft} disabled={locked}
                 placeholder="Ask Genie for a dish or set a budget"
                 onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKey} />
               <button type="submit" className={styles.primaryButton} disabled={locked || !draft.trim()}>Send</button>
             </div>
-            <p className={styles.composerHint} role="status">{busy === 'cart' ? 'Updating cart…' :
-              busy === 'turn' ? 'Genie is working…' : 'Enter to send · Shift + Enter for a new line'}</p>
+            <div className={styles.voiceRow}>
+              <p className={styles.composerHint} role="status">{voice.listening ? 'Listening…' : busy === 'cart' ? 'Updating cart…' :
+                busy === 'turn' ? 'Genie is working…' : voice.error || 'Enter to send · Shift + Enter for a new line'}</p>
+              {voice.canSpeak && <button type="button" aria-pressed={voice.voiceReply} onClick={voice.toggleReply}>
+                Voice Reply {voice.voiceReply ? 'On' : 'Off'}
+              </button>}
+            </div>
           </form>
         </section>
         <aside className={styles.sidebar} aria-label="Cart">
