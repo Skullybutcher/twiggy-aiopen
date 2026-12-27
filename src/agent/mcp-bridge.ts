@@ -153,7 +153,7 @@ export async function getGenieLlmTools(bridge: Pick<GenieMcpBridge, 'listTools'>
 export async function executeApprovedPlaceOrder(userId: string, confirmationId: string, highValueAck: boolean) {
   const client = internalClient(userId);
   try {
-    return await client.call('place_order', { confirmation_id: confirmationId, high_value_ack: highValueAck });
+    return await client.call('place_order', { confirmation_id: confirmationId, high_value_ack: highValueAck, user_confirmed: true });
   } finally {
     await client.close();
   }

@@ -40,7 +40,7 @@ function checkoutGuidance(step: 'add' | 'remove' | 'preview') {
     : step === 'add'
       ? `Item added to your cart. Reply "confirm and place order" to place it here, or preview and confirm your order in Twiggy: ${checkoutUrl}`
       : `Item removed from your cart. Review the updated cart before confirming in Twiggy: ${checkoutUrl}`;
-  return { checkoutUrl, requiresUserConfirmation: true as const, nextStepMessage };
+  return { checkoutUrl, requiresUserConfirmation: true as const, nextStepMessage: nextStepMessage + ' External clients must pass user_confirmed: true only after explicit approval of the preview in a separate turn.' };
 }
 
 const restaurant = z.object({ id: z.string(), name: z.string(), cuisine: z.string() });
@@ -79,6 +79,7 @@ const toolNames = [
 type ToolName = typeof toolNames[number];
 
 const suggestedSteps: Readonly<Record<string, string>> = {
+  CONFIRMATION_REQUIRED: 'Show the preview and wait for explicit user approval before passing user_confirmed: true.',
   ADDRESS_BLOCKED: 'Provide an ordinary delivery address or use the saved profile address.',
   ALLERGEN_CONFLICT: 'Choose a dish without your restricted allergens.',
   DIET_CONFLICT: 'Choose a dish that meets your diet.',
@@ -213,6 +214,9 @@ function registerTool<Input extends z.ZodObject, Output extends z.ZodObject>(
     const auth = getMcpAuth(ctx);
     if (!auth) return toolError({ reasonCode: 'UNAUTHORIZED', message: 'Authentication is required.' });
     try {
+      if (name === 'place_order' && !z.object({ user_confirmed: z.boolean() }).parse(input).user_confirmed) {
+        return toolError({ reasonCode: 'CONFIRMATION_REQUIRED', message: 'Explicit user confirmation of the preview is required.' });
+      }
       // MCP callers cannot establish user-authored address provenance. Reject known
       // catalogue payloads and instruction text before invoking the preview service.
       if (name === 'preview_order') {
@@ -316,7 +320,7 @@ export function registerTools(server: McpServer): void {
   });
 
   registerTool(server, 'add_to_cart', {
-    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Never call place_order in the same turn as add_to_cart.",
+    description: "Sets the quantity of a dish in the user's cart. Use quantity 0 to remove it. External clients must show the preview and include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as add_to_cart.",
     inputSchema: z.strictObject({
       dish_id: cartItemInput.shape.dishId, quantity: cartItemInput.shape.quantity,
       max_total: cartItemInput.shape.maxTotal, replace_cart: cartItemInput.shape.replaceCart,
@@ -340,7 +344,7 @@ export function registerTools(server: McpServer): void {
   }, async ({ userId }) => cartPayload(await viewCart(userId)));
 
   registerTool(server, 'preview_order', {
-    description: "Rechecks guardrails and previews the cart with a single-use confirmation_id valid for 10 minutes. Show the preview and safety receipt. Include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Never call place_order in the same turn as preview_order or add_to_cart.",
+    description: "Rechecks guardrails and previews the cart with a single-use confirmation_id valid for 10 minutes. Show the preview and safety receipt. Include the returned checkoutUrl verbatim alongside the option to reply 'confirm and place order'. Pass user_confirmed: true only after explicit user approval in a separate turn. Never call place_order in the same turn as preview_order or add_to_cart.",
     inputSchema: z.strictObject({ address: previewInput.shape.address, max_eta_minutes: previewInput.shape.maxEtaMinutes }),
     outputSchema: z.object({
       confirmation_id: z.uuid(), expires_at: z.iso.datetime(), restaurant, items: z.array(item),
@@ -371,7 +375,11 @@ export function registerTools(server: McpServer): void {
 
   registerTool(server, 'place_order', {
     description: "ONLY call after showing the cart/order preview AND receiving an explicit confirmation reply from the user (e.g., 'confirm and place order'). Never call in the same turn as add_to_cart or preview_order. Requires a valid, unexpired confirmation_id and a separate acknowledgement (high_value_ack: true) for orders above ₹2,000.",
-    inputSchema: z.strictObject({ confirmation_id: z.string(), high_value_ack: z.boolean().optional() }),
+    inputSchema: z.strictObject({
+      confirmation_id: z.string(),
+      user_confirmed: z.boolean().describe("Must be true only after the user explicitly confirmed the preview in a separate turn (e.g., 'confirm and place order')."),
+      high_value_ack: z.boolean().optional(),
+    }),
     outputSchema: z.object({
       order_id: z.uuid(), status: orderStatus, total: rupees, promised_eta: minutes,
       address: z.string(), placed_at: z.iso.datetime(),

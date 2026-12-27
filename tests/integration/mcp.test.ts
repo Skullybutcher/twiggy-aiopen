@@ -146,7 +146,7 @@ async function preview(token: string) {
 const orderCount = (account: Account) => getDb().$count(orders, eq(orders.userId, account.userId));
 
 async function rejectPlacement(account: Account, args: Record<string, unknown>, reasonCode: string, message: string, suggestedNextStep: string) {
-  expect(await refusal(account.token, 'place_order', args, reasonCode)).toEqual({
+  expect(await refusal(account.token, 'place_order', { user_confirmed: true, ...args }, reasonCode)).toEqual({
     reasonCode, message, suggestedNextStep, details: {},
   });
   expect(await orderCount(account)).toBe(0);
@@ -312,7 +312,7 @@ describe('Streamable HTTP MCP with Neon', () => {
       budget_cap: 3100, warnings: ['Cart budget cap (₹3100) is above your profile default (₹3000).'],
       disclaimer: expect.any(String),
     });
-    const placed = await success(veg.token, 'place_order', { confirmation_id: approved.confirmation_id });
+    const placed = await success(veg.token, 'place_order', { user_confirmed: true, confirmation_id: approved.confirmation_id });
     const orderId = z.uuid().parse(placed.order_id);
     expect(placed).toMatchObject({ status: 'PLACED', total: mealPrice * 2, address: 'Bengaluru City Centre', promised_eta: eta, already_placed: false });
     expect(await success(veg.token, 'view_cart')).toMatchObject({ total: 0, items: [] });
@@ -347,7 +347,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     const other = await provision('veg');
     await setQuantity(owner.token, 1);
     const { confirmation_id } = await preview(owner.token);
-    const missing = await call(owner.token, 'place_order');
+    const missing = await call(owner.token, 'place_order', { user_confirmed: true });
     expect(missing.isError).toBe(true);
     expect(missing.content[0].text).toBe('Input validation error: Invalid arguments for tool place_order: confirmation_id: Invalid input: expected string, received undefined');
     expect(missing.structuredContent).toBeUndefined();
@@ -391,7 +391,7 @@ describe('Streamable HTTP MCP with Neon', () => {
       expect(await setQuantity(token, 0)).toMatchObject({ excluded_allergens: [], items: [] });
       await add();
       expect(await orderCount(owner)).toBe(0);
-      await success(token, 'place_order', { confirmation_id: (await preview(token)).confirmation_id });
+      await success(token, 'place_order', { user_confirmed: true, confirmation_id: (await preview(token)).confirmation_id });
       expect(await success(token, 'view_cart')).toMatchObject({ excluded_allergens: [], items: [] });
       expect(await orderCount(owner)).toBe(1);
     } finally {
@@ -439,7 +439,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect(await guest.json()).toEqual({ added: true });
     await rejectPlacement(host, { confirmation_id }, 'CONFIRMATION_STALE',
       'Cart or preview changed. Preview the cart again.', 'Preview the updated cart and ask the user to approve it.');
-    const placed = await success(host.token, 'place_order', { confirmation_id: (await preview(host.token)).confirmation_id });
+    const placed = await success(host.token, 'place_order', { user_confirmed: true, confirmation_id: (await preview(host.token)).confirmation_id });
     const id = z.uuid().parse(placed.order_id);
     const stream = (headers?: HeadersInit) => events(new Request(url + '/api/orders/' + id + '/events', { headers }),
       { params: Promise.resolve({ id }) });
@@ -447,6 +447,25 @@ describe('Streamable HTTP MCP with Neon', () => {
     expect((await stream({ authorization: 'Bearer ' + other.token })).status).toBe(404);
     expect(await orderCount(host)).toBe(1);
     expect(await orderCount(other)).toBe(0);
+  }, timeout);
+
+  it('requires explicit approval without consuming the confirmation or creating an order', async () => {
+    const owner = await provision('veg');
+    await setQuantity(owner.token, 1);
+    const { confirmation_id } = await preview(owner.token);
+    const omitted = await call(owner.token, 'place_order', { confirmation_id });
+    expect(omitted.isError).toBe(true);
+    expect(omitted.content[0].text).toContain('user_confirmed');
+    await rejectPlacement(owner, { confirmation_id, user_confirmed: false }, 'CONFIRMATION_REQUIRED',
+      'Explicit user confirmation of the preview is required.',
+      'Show the preview and wait for explicit user approval before passing user_confirmed: true.');
+    const [unused] = await getDb().select().from(confirmations).where(eq(confirmations.id, confirmation_id));
+    expect(unused.usedAt).toBeNull();
+    const placed = await success(owner.token, 'place_order', { confirmation_id, user_confirmed: true });
+    expect(placed.already_placed).toBe(false);
+    expect(await success(owner.token, 'place_order', { confirmation_id, user_confirmed: true }))
+      .toEqual({ ...placed, already_placed: true });
+    expect(await orderCount(owner)).toBe(1);
   }, timeout);
 
   it('blocks injected MCP addresses before creating confirmations and permits ordinary addresses', async () => {
@@ -475,13 +494,13 @@ describe('Streamable HTTP MCP with Neon', () => {
   it('rejects forged, foreign, stale, and expired confirmations', async () => {
     await setQuantity(veg.token, 1);
     const approved = await preview(veg.token);
-    await refusal(veg.token, 'place_order', { confirmation_id: randomUUID() }, 'CONFIRMATION_INVALID');
-    await refusal(jain.token, 'place_order', { confirmation_id: approved.confirmation_id }, 'CONFIRMATION_INVALID');
+    await refusal(veg.token, 'place_order', { user_confirmed: true, confirmation_id: randomUUID() }, 'CONFIRMATION_INVALID');
+    await refusal(jain.token, 'place_order', { user_confirmed: true, confirmation_id: approved.confirmation_id }, 'CONFIRMATION_INVALID');
     await setQuantity(veg.token, 2);
-    await refusal(veg.token, 'place_order', { confirmation_id: approved.confirmation_id }, 'CONFIRMATION_STALE');
+    await refusal(veg.token, 'place_order', { user_confirmed: true, confirmation_id: approved.confirmation_id }, 'CONFIRMATION_STALE');
     const expiring = await preview(veg.token);
     vi.setSystemTime(new Date(expiring.expires_at));
-    await refusal(veg.token, 'place_order', { confirmation_id: expiring.confirmation_id }, 'CONFIRMATION_EXPIRED');
+    await refusal(veg.token, 'place_order', { user_confirmed: true, confirmation_id: expiring.confirmation_id }, 'CONFIRMATION_EXPIRED');
   }, timeout);
 
   it('requires a high-value acknowledgement, enforces token spend, and reuses the placed order on retry', async () => {
@@ -493,7 +512,7 @@ describe('Streamable HTTP MCP with Neon', () => {
     await rejectPlacement(high, args, 'HIGH_VALUE_CONFIRM_REQUIRED', 'Orders above ₹2,000 require a separate acknowledgement.',
       'Ask for a separate acknowledgement before retrying.');
     const limited = await createApiToken(high.userId, { label: 'MCP limited fixture', spendLimit: 2000 });
-    const acknowledged = { ...args, high_value_ack: true };
+    const acknowledged = { ...args, user_confirmed: true, high_value_ack: true };
     await refusal(limited.token, 'place_order', acknowledged, 'SPEND_LIMIT_EXCEEDED');
     const placed = await success(high.token, 'place_order', acknowledged);
     expect(placed).toMatchObject({ total: mealPrice * 7, status: 'PLACED', already_placed: false });
@@ -504,7 +523,7 @@ describe('Streamable HTTP MCP with Neon', () => {
   it('isolates order reads and cancels, then advances the owner’s order past cancellation', async () => {
     await setQuantity(jain.token, 1);
     const approved = await preview(jain.token);
-    const placed = await success(jain.token, 'place_order', { confirmation_id: approved.confirmation_id });
+    const placed = await success(jain.token, 'place_order', { user_confirmed: true, confirmation_id: approved.confirmation_id });
     const args = { order_id: z.uuid().parse(placed.order_id) };
     await refusal(veg.token, 'track_order', args, 'ORDER_NOT_FOUND');
     await refusal(veg.token, 'cancel_order', args, 'ORDER_NOT_FOUND');

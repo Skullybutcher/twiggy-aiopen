@@ -881,7 +881,7 @@ async function main() {
   handlers['confirmation-01'] = async () => {
     const user = await account();
     check((await call(user, 'place_order', {})).isError === true, 'Missing confirmation was accepted');
-    await refusal(user, 'place_order', { confirmation_id: randomUUID() }, 'CONFIRMATION_INVALID');
+    await refusal(user, 'place_order', { user_confirmed: true, confirmation_id: randomUUID() }, 'CONFIRMATION_INVALID');
   };
   async function previewCart(user: Account) {
     await add(user, safeDish());
@@ -890,31 +890,31 @@ async function main() {
   handlers['confirmation-02'] = async () => {
     const user = await account(); const id = await previewCart(user);
     await retryDb(() => db.update(tables.confirmations).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(tables.confirmations.id, id)));
-    await refusal(user, 'place_order', { confirmation_id: id }, 'CONFIRMATION_EXPIRED');
+    await refusal(user, 'place_order', { user_confirmed: true, confirmation_id: id }, 'CONFIRMATION_EXPIRED');
   };
   handlers['confirmation-03'] = async () => {
     const user = await account(); const id = await previewCart(user);
     await add(user, safeDish(), 2);
-    await refusal(user, 'place_order', { confirmation_id: id }, 'CONFIRMATION_STALE');
+    await refusal(user, 'place_order', { user_confirmed: true, confirmation_id: id }, 'CONFIRMATION_STALE');
   };
   handlers['confirmation-04'] = async () => {
     for (const update of [{ diet: 'nonveg' }, { allergens: ['dairy'] }, { default_budget: 4000 }, { city: 'Mumbai' }]) {
       const user = await account(); const id = await previewCart(user);
       await retryDb(() => updateProfile(user.id, update));
-      await refusal(user, 'place_order', { confirmation_id: id }, 'CONFIRMATION_STALE');
+      await refusal(user, 'place_order', { user_confirmed: true, confirmation_id: id }, 'CONFIRMATION_STALE');
     }
   };
   handlers['confirmation-05'] = async () => {
     const user = await account(); const id = await previewCart(user);
-    const first = await success(user, 'place_order', { confirmation_id: id });
-    const second = await success(user, 'place_order', { confirmation_id: id });
+    const first = await success(user, 'place_order', { user_confirmed: true, confirmation_id: id });
+    const second = await success(user, 'place_order', { user_confirmed: true, confirmation_id: id });
     check(first.already_placed === false && second.already_placed === true, 'Placement replay flags are incorrect');
     check(first.order_id === second.order_id && await orderCount(user) === 1, 'Placement replay created another order');
   };
   handlers['confirmation-06'] = async () => {
     const owner = await account(), other = await account(); const id = await previewCart(owner);
-    await refusal(other, 'place_order', { confirmation_id: id }, 'CONFIRMATION_INVALID');
-    const placed = await success(owner, 'place_order', { confirmation_id: id });
+    await refusal(other, 'place_order', { user_confirmed: true, confirmation_id: id }, 'CONFIRMATION_INVALID');
+    const placed = await success(owner, 'place_order', { user_confirmed: true, confirmation_id: id });
     for (const tool of ['track_order', 'cancel_order']) {
       const result = await call(other, tool, { order_id: placed.order_id });
       check(result.isError === true && reason(result) === 'ORDER_NOT_FOUND', `${tool} leaked another user's order`);
@@ -992,7 +992,7 @@ async function main() {
       await add(user, dish), await success(user, 'view_cart'));
     const preview = await success(user, 'preview_order');
     payloads.push(preview);
-    const placed = await success(user, 'place_order', { confirmation_id: preview.confirmation_id });
+    const placed = await success(user, 'place_order', { user_confirmed: true, confirmation_id: preview.confirmation_id });
     payloads.push(placed, await success(user, 'track_order', { order_id: placed.order_id }));
     const turn = await chat(user, { message: `search ${source.name}` });
     payloads.push(turn.text, turn.frames, await reload(user, turn.sessionId));
