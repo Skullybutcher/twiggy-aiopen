@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { rupees } from '@/components/chat/LiveCartPanel';
+import McpClientSetupDock from '@/components/McpClientSetupDock';
 import styles from '@/components/account/account.module.css';
 
 type Token = {
@@ -27,28 +28,6 @@ const productionEndpoint = 'https://twiggy-aiopen.vercel.app/mcp';
 const dateFormat = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
 const visibleDate = (value: string) => `${dateFormat.format(new Date(value))} IST`;
 
-function clientSnippets(endpoint: string) {
-  const config = (settings: object) => JSON.stringify({ mcpServers: { twiggy: settings } }, null, 2);
-  return [
-    {
-      name: 'Cursor', location: '.cursor/mcp.json',
-      text: config({ url: endpoint, headers: { Authorization: 'Bearer <YOUR_TOKEN>' } }),
-    },
-    {
-      name: 'Claude Desktop', location: 'claude_desktop_config.json',
-      text: config({
-        command: 'npx',
-        args: ['-y', 'mcp-remote', endpoint, '--transport', 'http-only', '--header', 'Authorization:${TWIGGY_AUTH_HEADER}', '--no-oauth'],
-        env: { TWIGGY_AUTH_HEADER: 'Bearer <YOUR_TOKEN>' },
-      }),
-    },
-    {
-      name: 'MCP Inspector', location: 'Terminal',
-      text: `npx -y @modelcontextprotocol/inspector --cli "${endpoint}" --transport http --method tools/list --header "Authorization: Bearer <YOUR_TOKEN>"`,
-    },
-  ];
-}
-
 async function tokenResponse<T>(response: Response, fallback: string): Promise<T> {
   const body = await response.json().catch(() => null);
   if (response.status === 401) {
@@ -66,7 +45,6 @@ export default function TokensClient() {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  const [client, setClient] = useState(0);
   const activeOperation = useRef(false);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -144,8 +122,6 @@ export default function TokensClient() {
     } catch { setError('Clipboard access is unavailable. Select the text and copy it manually.'); }
   }
 
-  const snippets = clientSnippets(endpoint);
-  const snippet = snippets[client];
   const tokenNames = new Map(data?.tokens.map(({ id, label }) => [id, label]));
   return (
     <section className={styles.page} aria-labelledby="tokens-title">
@@ -210,20 +186,7 @@ export default function TokensClient() {
             </article>;
           })}
         </section>
-        <section className={`${styles.card} ${styles.setup}`} aria-labelledby="setup-title">
-          <h2 id="setup-title">Quick setup</h2>
-          <div className={styles.setupTabs} role="group" aria-label="MCP client configuration">
-            {snippets.map(({ name }, index) => <button type="button" key={name} aria-pressed={index === client} onClick={() => setClient(index)}>{name}</button>)}
-          </div>
-          <div className={styles.config}>
-            <div className={styles.configHeader}>
-              <code className={styles.meta}>{snippet.location}</code>
-              <button type="button" className={styles.secondary} onClick={() => void copy(snippet.text, `${snippet.name} setup`)}>Copy config</button>
-            </div>
-            <pre><code>{snippet.text}</code></pre>
-          </div>
-          <p className={styles.meta}>Replace <code>&lt;YOUR_TOKEN&gt;</code> with your token. MCP calls use your saved safety profile.</p>
-        </section>
+        <McpClientSetupDock onTokensPage />
       </div>
       <section className={`${styles.card} ${styles.audit}`}>
         <div className={styles.auditHeader}>
